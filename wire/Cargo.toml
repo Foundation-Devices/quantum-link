@@ -11,6 +11,7 @@ software-crypto = [
   "dep:libcrux-aes",
   "dep:libcrux-ml-kem",
   "dep:sha2",
+  "dep:x25519-dalek",
 ]
 
 [dependencies]
@@ -21,9 +22,11 @@ ql-common = { workspace = true }
 libcrux-aes = { version = "0.0.9", optional = true }
 libcrux-ml-kem = { version = "0.0.10", optional = true }
 sha2 = { version = "0.10", optional = true }
+x25519-dalek = { version = "2", features = ["static_secrets"], optional = true }
 
 [dev-dependencies]
 getrandom = "0.2"
 libcrux-aes = "0.0.9"
 libcrux-ml-kem = "0.0.10"
 sha2 = "0.10"
+x25519-dalek = { version = "2", features = ["static_secrets"] }

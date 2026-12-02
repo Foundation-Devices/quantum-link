@@ -5,7 +5,7 @@ use std::num::NonZeroU32;
 
 use ql_common::QID;
 use ql_wire::{
-    self as wire, EphemeralPublicKey, HandshakeId, IkPattern, MlKemPublicKey, QlCrypto,
+    self as wire, EphemeralPublicKey, HandshakeId, IkPattern, KemPublicKey, QlCrypto,
     QlHandshakeRecord, RouteHeader,
 };
 
@@ -173,8 +173,8 @@ pub fn reset_connected_session_if_needed<M: StreamMeta>(fsm: &mut QlFsm<M>) {
     }
 }
 
-fn local_start_wins(local: &MlKemPublicKey, inbound: &EphemeralPublicKey) -> bool {
-    local.as_bytes() <= inbound.mlkem_public_key.as_bytes()
+fn local_start_wins(local: &KemPublicKey, inbound: &EphemeralPublicKey) -> bool {
+    local.as_bytes() <= inbound.public_key.as_bytes()
 }
 
 fn is_connected_replay<M: StreamMeta>(

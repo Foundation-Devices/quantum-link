@@ -76,12 +76,18 @@ fn peer_bundle_round_trip() {
 
 #[test]
 fn handshake_record_round_trip_supports_ik_kk_and_xx() {
+    let suite = KemSuite::DEFAULT;
     let ik = QlHandshakeRecord::Ik1(Ik1 {
         handshake_id: handshake_id(1),
         transport_params: handshake_transport_params(65_536),
-        skem_ciphertext: MlKemCiphertext::new(Box::new([7; MlKemCiphertext::SIZE])),
+        skem_ciphertext: KemCiphertext::new(
+            suite,
+            vec![7; suite.ciphertext_len()].into_boxed_slice(),
+        )
+        .unwrap(),
         ephemeral: EphemeralPublicKey {
-            mlkem_public_key: MlKemPublicKey::new(Box::new([9; MlKemPublicKey::SIZE])),
+            public_key: KemPublicKey::new(suite, vec![9; suite.public_key_len()].into_boxed_slice())
+                .unwrap(),
         },
         static_bundle: Some(EncryptedPeerBundle(vec![13; 64].into_boxed_slice())),
     });
@@ -100,9 +106,17 @@ fn handshake_record_round_trip_supports_ik_kk_and_xx() {
     let kk = QlHandshakeRecord::Kk1(Ik1 {
         handshake_id: handshake_id(2),
         transport_params: handshake_transport_params(131_072),
-        skem_ciphertext: MlKemCiphertext::new(Box::new([11; MlKemCiphertext::SIZE])),
+        skem_ciphertext: KemCiphertext::new(
+            suite,
+            vec![11; suite.ciphertext_len()].into_boxed_slice(),
+        )
+        .unwrap(),
         ephemeral: EphemeralPublicKey {
-            mlkem_public_key: MlKemPublicKey::new(Box::new([15; MlKemPublicKey::SIZE])),
+            public_key: KemPublicKey::new(
+                suite,
+                vec![15; suite.public_key_len()].into_boxed_slice(),
+            )
+            .unwrap(),
         },
         static_bundle: None,
     });
@@ -123,7 +137,11 @@ fn handshake_record_round_trip_supports_ik_kk_and_xx() {
         pairing_id: PairingId([3; PairingId::SIZE]),
         transport_params: handshake_transport_params(196_608),
         ephemeral: EphemeralPublicKey {
-            mlkem_public_key: MlKemPublicKey::new(Box::new([17; MlKemPublicKey::SIZE])),
+            public_key: KemPublicKey::new(
+                suite,
+                vec![17; suite.public_key_len()].into_boxed_slice(),
+            )
+            .unwrap(),
         },
     });
     let xx_route = route(1, 2);
@@ -908,8 +926,14 @@ fn protocol_record_size_breakdown() {
     );
 
     print_size("ql-wire peer bundle", initiator.bundle().encode_vec().len());
-    print_size("ql-wire mlkem public key", MlKemPublicKey::SIZE);
-    print_size("ql-wire mlkem ciphertext", MlKemCiphertext::SIZE);
+    print_size(
+        "ql-wire kem public key",
+        KemSuite::DEFAULT.public_key_len(),
+    );
+    print_size(
+        "ql-wire kem ciphertext",
+        KemSuite::DEFAULT.ciphertext_len(),
+    );
     print_size("ql-wire pq ik1", record_size(&ik1));
     print_size("ql-wire pq ik2", record_size(&ik2));
     print_size("ql-wire pq kk1", record_size(&kk1));
@@ -934,16 +958,19 @@ fn assert_encoded_len<T: Encode>(label: &str, value: &T) {
     assert_eq!(encoded.len(), value.encoded_len(), "{label}");
 }
 
-fn mlkem_public_key() -> MlKemPublicKey {
-    MlKemPublicKey::new(Box::new([7u8; MlKemPublicKey::SIZE]))
+fn kem_public_key() -> KemPublicKey {
+    let suite = KemSuite::DEFAULT;
+    KemPublicKey::new(suite, vec![7u8; suite.public_key_len()].into_boxed_slice()).unwrap()
 }
 
-fn mlkem_ciphertext() -> MlKemCiphertext {
-    MlKemCiphertext::new(Box::new([9u8; MlKemCiphertext::SIZE]))
+fn kem_ciphertext() -> KemCiphertext {
+    let suite = KemSuite::DEFAULT;
+    KemCiphertext::new(suite, vec![9u8; suite.ciphertext_len()].into_boxed_slice()).unwrap()
 }
 
-fn encrypted_mlkem_ciphertext() -> EncryptedMlKemCiphertext {
-    EncryptedMlKemCiphertext::new(Box::new([3u8; EncryptedMlKemCiphertext::SIZE]))
+fn encrypted_kem_ciphertext() -> EncryptedKemCiphertext {
+    let len = KemSuite::DEFAULT.ciphertext_len() + ENCRYPTED_MESSAGE_AUTH_SIZE;
+    EncryptedKemCiphertext(vec![3u8; len].into_boxed_slice())
 }
 
 fn encrypted_peer_bundle() -> EncryptedPeerBundle {
@@ -952,7 +979,7 @@ fn encrypted_peer_bundle() -> EncryptedPeerBundle {
 
 fn ephemeral_public_key() -> EphemeralPublicKey {
     EphemeralPublicKey {
-        mlkem_public_key: mlkem_public_key(),
+        public_key: kem_public_key(),
     }
 }
 
@@ -964,9 +991,9 @@ fn encoded_len_matches_encoding() {
     assert_encoded_len("HandshakeId", &handshake_id(0xdead_beef));
     assert_encoded_len("PairingId", &PairingId([4u8; PairingId::SIZE]));
     assert_encoded_len("SessionKey", &SessionKey([5u8; SessionKey::SIZE]));
-    assert_encoded_len("MlKemPublicKey", &mlkem_public_key());
-    assert_encoded_len("MlKemCiphertext", &mlkem_ciphertext());
-    assert_encoded_len("EncryptedMlKemCiphertext", &encrypted_mlkem_ciphertext());
+    assert_encoded_len("KemPublicKey", &kem_public_key());
+    assert_encoded_len("KemCiphertext", &kem_ciphertext());
+    assert_encoded_len("EncryptedKemCiphertext", &encrypted_kem_ciphertext());
     assert_encoded_len("EncryptedPeerBundle", &encrypted_peer_bundle());
     assert_encoded_len("EphemeralPublicKey", &ephemeral_public_key());
     assert_encoded_len("TransportParams", &params);
@@ -984,7 +1011,7 @@ fn encoded_len_matches_encoding() {
             version: 1,
             qid: QID([3u8; QID::SIZE]),
             capabilities: 0xffff_ffff,
-            mlkem_public_key: mlkem_public_key(),
+            public_key: kem_public_key(),
             name: "device".to_owned(),
         },
     );
@@ -1056,7 +1083,7 @@ fn encoded_len_matches_encoding() {
         &Xx2 {
             handshake_id: handshake_id(2),
             transport_params: params,
-            ekem_ciphertext: mlkem_ciphertext(),
+            ekem_ciphertext: kem_ciphertext(),
             static_bundle: encrypted_peer_bundle(),
         },
     );
@@ -1064,7 +1091,7 @@ fn encoded_len_matches_encoding() {
         "Xx3",
         &Xx3 {
             handshake_id: handshake_id(3),
-            skem_ciphertext: encrypted_mlkem_ciphertext(),
+            skem_ciphertext: encrypted_kem_ciphertext(),
             static_bundle: encrypted_peer_bundle(),
         },
     );
@@ -1072,7 +1099,7 @@ fn encoded_len_matches_encoding() {
         "Xx4",
         &Xx4 {
             handshake_id: handshake_id(4),
-            skem_ciphertext: encrypted_mlkem_ciphertext(),
+            skem_ciphertext: encrypted_kem_ciphertext(),
         },
     );
     assert_encoded_len(
@@ -1080,7 +1107,7 @@ fn encoded_len_matches_encoding() {
         &Ik1 {
             handshake_id: handshake_id(5),
             transport_params: params,
-            skem_ciphertext: mlkem_ciphertext(),
+            skem_ciphertext: kem_ciphertext(),
             ephemeral: ephemeral_public_key(),
             static_bundle: Some(encrypted_peer_bundle()),
         },
@@ -1090,7 +1117,7 @@ fn encoded_len_matches_encoding() {
         &Ik1 {
             handshake_id: handshake_id(5),
             transport_params: params,
-            skem_ciphertext: mlkem_ciphertext(),
+            skem_ciphertext: kem_ciphertext(),
             ephemeral: ephemeral_public_key(),
             static_bundle: None,
         },
@@ -1100,8 +1127,63 @@ fn encoded_len_matches_encoding() {
         &Ik2 {
             handshake_id: handshake_id(6),
             transport_params: params,
-            ekem_ciphertext: mlkem_ciphertext(),
-            skem_ciphertext: encrypted_mlkem_ciphertext(),
+            ekem_ciphertext: kem_ciphertext(),
+            skem_ciphertext: encrypted_kem_ciphertext(),
         },
+    );
+}
+
+#[test]
+fn hybrid_kem_detects_tampering_in_either_component() {
+    let crypto = SoftwareCrypto;
+    let kp = crypto.kem_generate_keypair(KemSuite::DEFAULT);
+    let (ct, ss) = crypto.kem_encapsulate(&kp.public).unwrap();
+    assert_eq!(crypto.kem_decapsulate(&kp.private, &ct).unwrap(), ss);
+
+    let mut x25519_tampered = ct.as_bytes().to_vec();
+    x25519_tampered[0] ^= 1;
+    let x25519_tampered =
+        KemCiphertext::new(ct.suite(), x25519_tampered.into_boxed_slice()).unwrap();
+    assert_ne!(
+        crypto.kem_decapsulate(&kp.private, &x25519_tampered),
+        Ok(ss.clone())
+    );
+
+    let mut mlkem_tampered = ct.as_bytes().to_vec();
+    mlkem_tampered[32] ^= 1;
+    let mlkem_tampered = KemCiphertext::new(ct.suite(), mlkem_tampered.into_boxed_slice()).unwrap();
+    assert_ne!(crypto.kem_decapsulate(&kp.private, &mlkem_tampered), Ok(ss));
+}
+
+#[test]
+fn hybrid_kem_rejects_invalid_keys_and_low_order_points() {
+    let crypto = SoftwareCrypto;
+    let kp = crypto.kem_generate_keypair(KemSuite::DEFAULT);
+    let (ct, _) = crypto.kem_encapsulate(&kp.public).unwrap();
+
+    let mut low_order_pk = kp.public.as_bytes().to_vec();
+    low_order_pk[..32].fill(0);
+    let low_order_pk =
+        KemPublicKey::new(kp.public.suite(), low_order_pk.into_boxed_slice()).unwrap();
+    assert_eq!(
+        crypto.kem_encapsulate(&low_order_pk),
+        Err(Error::InvalidPayload)
+    );
+
+    let mut bad_mlkem_pk = kp.public.as_bytes().to_vec();
+    bad_mlkem_pk[32..].fill(0xff);
+    let bad_mlkem_pk =
+        KemPublicKey::new(kp.public.suite(), bad_mlkem_pk.into_boxed_slice()).unwrap();
+    assert_eq!(
+        crypto.kem_encapsulate(&bad_mlkem_pk),
+        Err(Error::InvalidPayload)
+    );
+
+    let mut low_order_ct = ct.as_bytes().to_vec();
+    low_order_ct[..32].fill(0);
+    let low_order_ct = KemCiphertext::new(ct.suite(), low_order_ct.into_boxed_slice()).unwrap();
+    assert_eq!(
+        crypto.kem_decapsulate(&kp.private, &low_order_ct),
+        Err(Error::DecryptFailed)
     );
 }
