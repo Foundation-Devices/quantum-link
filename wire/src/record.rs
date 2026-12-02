@@ -59,7 +59,7 @@ pub enum RecordType {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, ql_codec::Codec)]
-#[codec(frozen, discriminants = HandshakeKind)]
+#[codec(discriminants = HandshakeKind)]
 #[repr(u8)]
 pub enum QlHandshakeRecord {
     Ik1(Ik1) = 1,

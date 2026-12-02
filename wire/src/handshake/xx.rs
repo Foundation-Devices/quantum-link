@@ -15,7 +15,6 @@ use crate::{
 const PROTOCOL_XX: &[u8] = b"ql-wire:pq-xx:v1";
 
 #[derive(Debug, Clone, PartialEq, Eq, ql_codec::Codec)]
-#[codec(frozen)]
 pub struct Xx1 {
     pub handshake_id: HandshakeId,
     pub pairing_id: PairingId,
@@ -24,7 +23,6 @@ pub struct Xx1 {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, ql_codec::Codec)]
-#[codec(frozen)]
 pub struct Xx2 {
     pub handshake_id: HandshakeId,
     pub transport_params: TransportParams,
@@ -33,7 +31,6 @@ pub struct Xx2 {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, ql_codec::Codec)]
-#[codec(frozen)]
 pub struct Xx3 {
     pub handshake_id: HandshakeId,
     pub skem_ciphertext: EncryptedKemCiphertext,
@@ -41,7 +38,6 @@ pub struct Xx3 {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, ql_codec::Codec)]
-#[codec(frozen)]
 pub struct Xx4 {
     pub handshake_id: HandshakeId,
     pub skem_ciphertext: EncryptedKemCiphertext,

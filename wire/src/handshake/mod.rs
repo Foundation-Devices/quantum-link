@@ -1,6 +1,6 @@
 //! authenticated QuantumLink handshake patterns
 
-use ql_codec::{Decode, Encode, Output, Varint, Writer};
+use ql_codec::{Decode, Encode};
 
 use crate::{
     Error, HandshakeKind, KemCiphertext, KemKeyPair, KemPublicKey, KemSuite, Nonce, PeerBundle,
@@ -25,12 +25,12 @@ const PROTOCOL_KK: &[u8] = b"ql-wire:pq-kk:v1";
 const HANDSHAKE_PREAMBLE_DOMAIN: &[u8] = b"ql-wire:handshake-preamble:v1";
 
 #[derive(Debug, Clone, PartialEq, Eq, ql_codec::Codec)]
-#[codec(frozen)]
 pub struct EphemeralPublicKey {
     pub public_key: KemPublicKey,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, ql_codec::Codec)]
+#[codec(frozen)]
 pub struct EncryptedKemCiphertext(pub Box<[u8]>);
 
 impl EncryptedKemCiphertext {
@@ -39,50 +39,13 @@ impl EncryptedKemCiphertext {
     }
 }
 
-impl Encode for EncryptedKemCiphertext {
-    fn encoded_len(&self) -> usize {
-        Varint(self.0.len() as u32).encoded_len() + self.0.len()
-    }
-
-    fn encode(&self, out: &mut Writer<impl Output>) {
-        Varint(self.0.len() as u32).encode(out);
-        out.put_slice(self.as_bytes());
-    }
-}
-
-impl ql_codec::DecodeValue for EncryptedKemCiphertext {
-    fn decode_value<B: ql_codec::ByteSlice>(
-        reader: &mut ql_codec::Reader<B>,
-    ) -> Result<Self, ql_codec::Error> {
-        let bytes = reader.take_len_prefixed()?;
-        Ok(Self(Box::from(&*bytes)))
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, ql_codec::Codec)]
+#[codec(frozen)]
 pub struct EncryptedPeerBundle(pub Box<[u8]>);
 
 impl EncryptedPeerBundle {
     pub fn as_bytes(&self) -> &[u8] {
         self.0.as_ref()
-    }
-}
-
-impl Encode for EncryptedPeerBundle {
-    fn encoded_len(&self) -> usize {
-        self.0.len()
-    }
-
-    fn encode(&self, out: &mut Writer<impl Output>) {
-        out.put_slice(self.as_bytes());
-    }
-}
-
-impl ql_codec::DecodeValue for EncryptedPeerBundle {
-    fn decode_value<B: ql_codec::ByteSlice>(
-        reader: &mut ql_codec::Reader<B>,
-    ) -> Result<Self, ql_codec::Error> {
-        Ok(Self(Box::from(&*reader.take_all())))
     }
 }
 

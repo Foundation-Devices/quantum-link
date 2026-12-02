@@ -1,6 +1,6 @@
 use std::borrow::Borrow;
 
-use ql_codec::{Encode, Output, Writer};
+use ql_codec::Encode;
 
 use super::{
     decrypt_kem_ciphertext, decrypt_peer_bundle, encrypt_kem_ciphertext, encrypt_peer_bundle,
@@ -14,7 +14,7 @@ use crate::{
     QlIdentity,
 };
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, ql_codec::Codec)]
 pub struct Ik1 {
     pub handshake_id: HandshakeId,
     pub transport_params: TransportParams,
@@ -23,54 +23,7 @@ pub struct Ik1 {
     pub static_bundle: Option<EncryptedPeerBundle>,
 }
 
-impl Encode for Ik1 {
-    fn encoded_len(&self) -> usize {
-        self.handshake_id.encoded_len()
-            + self.transport_params.encoded_len()
-            + self.skem_ciphertext.encoded_len()
-            + self.ephemeral.encoded_len()
-            + self
-                .static_bundle
-                .as_ref()
-                .map_or(0, EncryptedPeerBundle::encoded_len)
-    }
-
-    fn encode(&self, out: &mut Writer<impl Output>) {
-        self.handshake_id.encode(out);
-        self.transport_params.encode(out);
-        self.skem_ciphertext.encode(out);
-        self.ephemeral.encode(out);
-        if let Some(static_bundle) = self.static_bundle.as_ref() {
-            static_bundle.encode(out);
-        }
-    }
-}
-
-impl ql_codec::DecodeValue for Ik1 {
-    fn decode_value<B: ql_codec::ByteSlice>(
-        reader: &mut ql_codec::Reader<B>,
-    ) -> Result<Self, ql_codec::Error> {
-        let handshake_id = reader.decode()?;
-        let transport_params = reader.decode()?;
-        let skem_ciphertext = reader.decode()?;
-        let ephemeral = reader.decode()?;
-        let static_bundle = if reader.is_empty() {
-            None
-        } else {
-            Some(reader.decode()?)
-        };
-        Ok(Self {
-            handshake_id,
-            transport_params,
-            skem_ciphertext,
-            ephemeral,
-            static_bundle,
-        })
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, ql_codec::Codec)]
-#[codec(frozen)]
 pub struct Ik2 {
     pub handshake_id: HandshakeId,
     pub transport_params: TransportParams,

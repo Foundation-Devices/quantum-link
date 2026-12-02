@@ -5,7 +5,6 @@ use crate::{
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, ql_codec::Codec)]
-#[codec(frozen)]
 pub struct PeerBundle {
     pub version: u16,
     pub qid: QID,
@@ -26,7 +25,6 @@ impl PeerBundle {
 }
 
 #[derive(Debug, Clone, ql_codec::Codec)]
-#[codec(frozen)]
 pub struct QlIdentity {
     pub qid: QID,
     pub private_key: KemPrivateKey,
