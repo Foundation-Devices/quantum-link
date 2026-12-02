@@ -1132,3 +1132,58 @@ fn encoded_len_matches_encoding() {
         },
     );
 }
+
+#[test]
+fn hybrid_kem_detects_tampering_in_either_component() {
+    let crypto = SoftwareCrypto;
+    let kp = crypto.kem_generate_keypair(KemSuite::DEFAULT);
+    let (ct, ss) = crypto.kem_encapsulate(&kp.public).unwrap();
+    assert_eq!(crypto.kem_decapsulate(&kp.private, &ct).unwrap(), ss);
+
+    let mut x25519_tampered = ct.as_bytes().to_vec();
+    x25519_tampered[0] ^= 1;
+    let x25519_tampered =
+        KemCiphertext::new(ct.suite(), x25519_tampered.into_boxed_slice()).unwrap();
+    assert_ne!(
+        crypto.kem_decapsulate(&kp.private, &x25519_tampered),
+        Ok(ss.clone())
+    );
+
+    let mut mlkem_tampered = ct.as_bytes().to_vec();
+    mlkem_tampered[32] ^= 1;
+    let mlkem_tampered = KemCiphertext::new(ct.suite(), mlkem_tampered.into_boxed_slice()).unwrap();
+    assert_ne!(crypto.kem_decapsulate(&kp.private, &mlkem_tampered), Ok(ss));
+}
+
+#[test]
+fn hybrid_kem_rejects_invalid_keys_and_low_order_points() {
+    let crypto = SoftwareCrypto;
+    let kp = crypto.kem_generate_keypair(KemSuite::DEFAULT);
+    let (ct, _) = crypto.kem_encapsulate(&kp.public).unwrap();
+
+    let mut low_order_pk = kp.public.as_bytes().to_vec();
+    low_order_pk[..32].fill(0);
+    let low_order_pk =
+        KemPublicKey::new(kp.public.suite(), low_order_pk.into_boxed_slice()).unwrap();
+    assert_eq!(
+        crypto.kem_encapsulate(&low_order_pk),
+        Err(Error::InvalidPayload)
+    );
+
+    let mut bad_mlkem_pk = kp.public.as_bytes().to_vec();
+    bad_mlkem_pk[32..].fill(0xff);
+    let bad_mlkem_pk =
+        KemPublicKey::new(kp.public.suite(), bad_mlkem_pk.into_boxed_slice()).unwrap();
+    assert_eq!(
+        crypto.kem_encapsulate(&bad_mlkem_pk),
+        Err(Error::InvalidPayload)
+    );
+
+    let mut low_order_ct = ct.as_bytes().to_vec();
+    low_order_ct[..32].fill(0);
+    let low_order_ct = KemCiphertext::new(ct.suite(), low_order_ct.into_boxed_slice()).unwrap();
+    assert_eq!(
+        crypto.kem_decapsulate(&kp.private, &low_order_ct),
+        Err(Error::DecryptFailed)
+    );
+}

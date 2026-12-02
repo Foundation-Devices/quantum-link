@@ -191,6 +191,12 @@ impl std::fmt::Debug for SymmetricState {
     }
 }
 
+impl Drop for SymmetricState {
+    fn drop(&mut self) {
+        crate::pq::zeroize_bytes(&mut self.chaining_key);
+    }
+}
+
 impl SymmetricState {
     fn new(crypto: &impl QlCrypto, protocol_name: &[u8], suite: KemSuite) -> Self {
         let h = crypto.sha256(&[protocol_name, b":", suite.tag()]);

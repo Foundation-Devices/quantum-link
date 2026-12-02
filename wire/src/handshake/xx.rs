@@ -274,7 +274,8 @@ impl XxHandshake {
         );
 
         let remote_ephemeral = self.remote_ephemeral.as_ref().ok_or(Error::InvalidState)?;
-        let (ekem_ciphertext, ekem_secret) = crypto.kem_encapsulate(&remote_ephemeral.public_key);
+        let (ekem_ciphertext, ekem_secret) =
+            crypto.kem_encapsulate(&remote_ephemeral.public_key)?;
         self.symmetric.mix_hash(crypto, ekem_ciphertext.as_bytes());
         self.symmetric.mix_key(crypto, ekem_secret.as_bytes());
 
@@ -350,7 +351,7 @@ impl XxHandshake {
         );
 
         let remote_bundle = self.remote_bundle.as_ref().ok_or(Error::InvalidState)?;
-        let (skem_ciphertext, skem_secret) = crypto.kem_encapsulate(&remote_bundle.public_key);
+        let (skem_ciphertext, skem_secret) = crypto.kem_encapsulate(&remote_bundle.public_key)?;
         let skem_ciphertext =
             encrypt_kem_ciphertext(crypto, &mut self.symmetric, &skem_ciphertext)?;
         self.symmetric
@@ -427,7 +428,7 @@ impl XxHandshake {
         );
 
         let remote_bundle = self.remote_bundle.as_ref().ok_or(Error::InvalidState)?;
-        let (skem_ciphertext, skem_secret) = crypto.kem_encapsulate(&remote_bundle.public_key);
+        let (skem_ciphertext, skem_secret) = crypto.kem_encapsulate(&remote_bundle.public_key)?;
         let skem_ciphertext =
             encrypt_kem_ciphertext(crypto, &mut self.symmetric, &skem_ciphertext)?;
         self.symmetric

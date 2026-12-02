@@ -261,7 +261,7 @@ impl<I: Borrow<QlIdentity>> IkHandshake<I> {
             self.local_transport_params,
         );
 
-        let (skem_ciphertext, skem_secret) = crypto.kem_encapsulate(&remote_bundle.public_key);
+        let (skem_ciphertext, skem_secret) = crypto.kem_encapsulate(&remote_bundle.public_key)?;
         self.symmetric.mix_hash(crypto, skem_ciphertext.as_bytes());
         self.symmetric
             .mix_key_and_hash(crypto, skem_secret.as_bytes());
@@ -389,11 +389,12 @@ impl<I: Borrow<QlIdentity>> IkHandshake<I> {
         {
             return Err(Error::InvalidKemSuite);
         }
-        let (ekem_ciphertext, ekem_secret) = crypto.kem_encapsulate(&remote_ephemeral.public_key);
+        let (ekem_ciphertext, ekem_secret) =
+            crypto.kem_encapsulate(&remote_ephemeral.public_key)?;
         self.symmetric.mix_hash(crypto, ekem_ciphertext.as_bytes());
         self.symmetric.mix_key(crypto, ekem_secret.as_bytes());
 
-        let (skem_ciphertext, skem_secret) = crypto.kem_encapsulate(&remote_bundle.public_key);
+        let (skem_ciphertext, skem_secret) = crypto.kem_encapsulate(&remote_bundle.public_key)?;
         let skem_ciphertext =
             encrypt_kem_ciphertext(crypto, &mut self.symmetric, &skem_ciphertext)?;
         self.symmetric

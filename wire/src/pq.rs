@@ -1,12 +1,15 @@
+use core::sync::atomic::{compiler_fence, Ordering};
+
 use ql_codec::{ByteSlice, DecodeValue, Encode, Output, Reader, Writer};
 
-use crate::Error;
+use crate::{Error, QlHash};
 
 const SHARED_SECRET_SIZE: usize = 32;
 const X25519_KEY_SIZE: usize = 32;
 const ML_KEM_1024_PUBLIC_KEY_SIZE: usize = 1568;
 const ML_KEM_1024_PRIVATE_KEY_SIZE: usize = 3168;
 const ML_KEM_1024_CIPHERTEXT_SIZE: usize = 1568;
+const X25519_ML_KEM_1024_COMBINER_DOMAIN: &[u8] = b"ql-kem:x25519-ml-kem-1024:v1";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, ql_codec::Codec)]
 #[codec(frozen)]
@@ -43,6 +46,26 @@ impl KemSuite {
     }
 }
 
+pub fn combine_x25519_mlkem1024_shared_secret(
+    hash: &impl QlHash,
+    mlkem_ss: &[u8; SHARED_SECRET_SIZE],
+    x25519_ss: &[u8; SHARED_SECRET_SIZE],
+    x25519_ct: &[u8; X25519_KEY_SIZE],
+    mlkem_ct: &[u8; ML_KEM_1024_CIPHERTEXT_SIZE],
+    x25519_pk: &[u8; X25519_KEY_SIZE],
+    mlkem_pk: &[u8; ML_KEM_1024_PUBLIC_KEY_SIZE],
+) -> SessionKey {
+    SessionKey(hash.sha256(&[
+        X25519_ML_KEM_1024_COMBINER_DOMAIN,
+        mlkem_ss,
+        x25519_ss,
+        x25519_ct,
+        mlkem_ct,
+        x25519_pk,
+        mlkem_pk,
+    ]))
+}
+
 #[derive(Clone, PartialEq, Eq, Hash, ql_codec::Codec)]
 #[codec(frozen)]
 pub struct SessionKey(pub [u8; SessionKey::SIZE]);
@@ -69,7 +92,7 @@ impl AsRef<[u8]> for SessionKey {
 
 impl Drop for SessionKey {
     fn drop(&mut self) {
-        self.0.fill(0);
+        zeroize_bytes(&mut self.0);
     }
 }
 
@@ -120,7 +143,7 @@ impl DecodeValue for KemPublicKey {
 
 impl Drop for KemPublicKey {
     fn drop(&mut self) {
-        self.bytes.fill(0);
+        zeroize_bytes(&mut self.bytes);
     }
 }
 
@@ -177,7 +200,7 @@ impl DecodeValue for KemPrivateKey {
 
 impl Drop for KemPrivateKey {
     fn drop(&mut self) {
-        self.bytes.fill(0);
+        zeroize_bytes(&mut self.bytes);
     }
 }
 
@@ -228,7 +251,7 @@ impl DecodeValue for KemCiphertext {
 
 impl Drop for KemCiphertext {
     fn drop(&mut self) {
-        self.bytes.fill(0);
+        zeroize_bytes(&mut self.bytes);
     }
 }
 
@@ -236,4 +259,11 @@ impl Drop for KemCiphertext {
 pub struct KemKeyPair {
     pub private: KemPrivateKey,
     pub public: KemPublicKey,
+}
+
+pub(crate) fn zeroize_bytes(bytes: &mut [u8]) {
+    for byte in bytes {
+        unsafe { core::ptr::write_volatile(byte, 0) };
+    }
+    compiler_fence(Ordering::SeqCst);
 }
