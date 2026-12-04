@@ -24,6 +24,7 @@ use std::io;
 #[cfg(feature = "tokio")]
 mod client;
 pub mod protocol;
+pub mod server;
 
 #[cfg(feature = "tokio")]
 pub use client::*;
