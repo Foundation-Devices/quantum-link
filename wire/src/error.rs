@@ -18,6 +18,7 @@ pub enum Error {
     InvalidHandshakeId,
     InvalidPairingId,
     InvalidRemoteBundle,
+    InvalidKemSuite,
 
     // cryptographic/session
     DecryptFailed,
@@ -42,6 +43,7 @@ impl fmt::Display for Error {
             Self::InvalidHandshakeId => "invalid handshake id",
             Self::InvalidPairingId => "invalid pairing id",
             Self::InvalidRemoteBundle => "invalid remote bundle",
+            Self::InvalidKemSuite => "invalid kem suite",
             Self::DecryptFailed => "decryption failed",
             Self::Expired => "expired",
             Self::InvalidState => "invalid state",

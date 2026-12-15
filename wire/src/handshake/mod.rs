@@ -1,10 +1,10 @@
 //! authenticated QuantumLink handshake patterns
 
-use ql_codec::{Decode, Encode, Output, Writer};
+use ql_codec::{Decode, Encode, Output, Varint, Writer};
 
 use crate::{
-    Error, HandshakeKind, MlKemCiphertext, MlKemKeyPair, MlKemPublicKey, Nonce, PeerBundle,
-    QlCrypto, RouteHeader, SessionKey, ENCRYPTED_MESSAGE_AUTH_SIZE,
+    Error, HandshakeKind, KemCiphertext, KemPublicKey, KemSuite, Nonce, PeerBundle, QlCrypto,
+    RouteHeader, SessionKey, ENCRYPTED_MESSAGE_AUTH_SIZE,
 };
 
 mod id;
@@ -24,25 +24,32 @@ const PROTOCOL_IK: &[u8] = b"ql-wire:pq-ik:v1";
 const PROTOCOL_KK: &[u8] = b"ql-wire:pq-kk:v1";
 const HANDSHAKE_PREAMBLE_DOMAIN: &[u8] = b"ql-wire:handshake-preamble:v1";
 
-#[derive(Debug, Clone, PartialEq, Eq, ql_codec::Codec)]
-#[codec(frozen)]
-pub struct EphemeralPublicKey {
-    pub mlkem_public_key: MlKemPublicKey,
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EncryptedKemCiphertext(pub Box<[u8]>);
+
+impl EncryptedKemCiphertext {
+    pub fn as_bytes(&self) -> &[u8] {
+        self.0.as_ref()
+    }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, ql_codec::Codec)]
-#[codec(frozen)]
-pub struct EncryptedMlKemCiphertext(pub Box<[u8; EncryptedMlKemCiphertext::SIZE]>);
-
-impl EncryptedMlKemCiphertext {
-    pub const SIZE: usize = MlKemCiphertext::SIZE + ENCRYPTED_MESSAGE_AUTH_SIZE;
-
-    pub fn new(data: Box<[u8; Self::SIZE]>) -> Self {
-        Self(data)
+impl Encode for EncryptedKemCiphertext {
+    fn encoded_len(&self) -> usize {
+        Varint(self.0.len() as u32).encoded_len() + self.0.len()
     }
 
-    pub fn as_bytes(&self) -> &[u8; Self::SIZE] {
-        self.0.as_ref()
+    fn encode(&self, out: &mut Writer<impl Output>) {
+        Varint(self.0.len() as u32).encode(out);
+        out.put_slice(self.as_bytes());
+    }
+}
+
+impl ql_codec::DecodeValue for EncryptedKemCiphertext {
+    fn decode_value<B: ql_codec::ByteSlice>(
+        reader: &mut ql_codec::Reader<B>,
+    ) -> Result<Self, ql_codec::Error> {
+        let bytes = reader.take_len_prefixed()?;
+        Ok(Self(Box::from(&*bytes)))
     }
 }
 
@@ -87,19 +94,6 @@ pub struct FinalizedHandshake {
 enum Role {
     Initiator,
     Responder,
-}
-
-#[derive(Debug, Clone)]
-struct EphemeralKeyPair {
-    mlkem: MlKemKeyPair,
-}
-
-impl EphemeralKeyPair {
-    fn public(&self) -> EphemeralPublicKey {
-        EphemeralPublicKey {
-            mlkem_public_key: self.mlkem.public.clone(),
-        }
-    }
 }
 
 #[derive(Debug, Clone)]
@@ -178,9 +172,15 @@ impl std::fmt::Debug for SymmetricState {
     }
 }
 
+impl Drop for SymmetricState {
+    fn drop(&mut self) {
+        crate::pq::zeroize_bytes(&mut self.chaining_key);
+    }
+}
+
 impl SymmetricState {
-    fn new(crypto: &impl QlCrypto, protocol_name: &[u8]) -> Self {
-        let h = crypto.sha256(&[protocol_name]);
+    fn new(crypto: &impl QlCrypto, protocol_name: &[u8], suite: KemSuite) -> Self {
+        let h = crypto.sha256(&[protocol_name, b":", suite.tag()]);
         Self {
             chaining_key: h,
             handshake_hash: h,
@@ -192,8 +192,9 @@ impl SymmetricState {
         self.handshake_hash = crypto.sha256(&[&self.handshake_hash, data]);
     }
 
-    fn mix_hash_ephemeral(&mut self, crypto: &impl QlCrypto, public: &EphemeralPublicKey) {
-        self.mix_hash(crypto, public.mlkem_public_key.as_bytes());
+    fn mix_hash_ephemeral(&mut self, crypto: &impl QlCrypto, public: &KemPublicKey) {
+        self.mix_hash(crypto, public.suite().tag());
+        self.mix_hash(crypto, public.as_bytes());
     }
 
     fn mix_key(&mut self, crypto: &impl QlCrypto, input_key_material: &[u8]) {
@@ -256,12 +257,6 @@ impl SymmetricState {
             Role::Initiator => (k1, k2),
             Role::Responder => (k2, k1),
         }
-    }
-}
-
-fn generate_ephemeral_keypair(crypto: &impl QlCrypto) -> EphemeralKeyPair {
-    EphemeralKeyPair {
-        mlkem: crypto.mlkem_generate_keypair(),
     }
 }
 
@@ -362,26 +357,23 @@ fn decrypt_peer_bundle(
     Ok(bundle)
 }
 
-fn encrypt_mlkem_ciphertext(
+fn encrypt_kem_ciphertext(
     crypto: &impl QlCrypto,
     symmetric: &mut SymmetricState,
-    ciphertext: &MlKemCiphertext,
-) -> Result<EncryptedMlKemCiphertext, Error> {
+    ciphertext: &KemCiphertext,
+) -> Result<EncryptedKemCiphertext, Error> {
     let encrypted = symmetric.encrypt_and_hash(crypto, ciphertext.as_bytes())?;
-    let out: Box<[u8; EncryptedMlKemCiphertext::SIZE]> =
-        encrypted.try_into().map_err(|_| Error::InvalidState)?;
-    Ok(EncryptedMlKemCiphertext::new(out))
+    Ok(EncryptedKemCiphertext(encrypted.into_boxed_slice()))
 }
 
-fn decrypt_mlkem_ciphertext(
+fn decrypt_kem_ciphertext(
     crypto: &impl QlCrypto,
     symmetric: &mut SymmetricState,
-    ciphertext: &EncryptedMlKemCiphertext,
-) -> Result<MlKemCiphertext, Error> {
+    suite: KemSuite,
+    ciphertext: &EncryptedKemCiphertext,
+) -> Result<KemCiphertext, Error> {
     let plaintext = symmetric.decrypt_and_hash(crypto, ciphertext.as_bytes())?;
-    let out: Box<[u8; MlKemCiphertext::SIZE]> =
-        plaintext.try_into().map_err(|_| Error::InvalidPayload)?;
-    Ok(MlKemCiphertext::new(out))
+    KemCiphertext::new(suite, plaintext.into_boxed_slice())
 }
 
 fn finalize_handshake(
