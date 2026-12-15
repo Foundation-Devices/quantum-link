@@ -1,6 +1,6 @@
 use std::{fmt::Debug, num::NonZeroU8};
 
-use ql_codec::{Codec, Decode, Encode, Error, Reader};
+use ql_codec::{Codec, Decode, Encode, Error, Raw, Reader};
 
 mod v1 {
     use ql_codec::Codec;
@@ -294,4 +294,15 @@ fn undecodable_encodings() {
         Shape::decode_bytes(&IMAGE_SHAPE[..5]),
         Err(Error::UnexpectedEof)
     );
+}
+
+#[test]
+fn raw_preserves_unknown_fields() {
+    let encoded = (v2_status().device, 7u8).encode_vec();
+    let (v1, tail) = <(Raw<v1::DeviceInfo>, u8)>::decode_bytes(encoded.as_slice()).unwrap();
+
+    assert_eq!(v1.value, v1_status().device);
+    assert_eq!(v1.bytes.as_ref(), v2_status().device.encode_vec());
+    assert_eq!(tail, 7);
+    assert_eq!((v1, tail).encode_vec(), encoded);
 }
