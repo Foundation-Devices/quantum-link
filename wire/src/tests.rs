@@ -1,4 +1,4 @@
-use ql_codec::{Decode, Encode, Varint};
+use ql_codec::{Decode, Encode, Raw, Varint};
 use ql_common::{ResetCode, StreamId, QID};
 
 use super::*;
@@ -86,7 +86,7 @@ fn handshake_record_round_trip_supports_ik_kk_and_xx() {
     let suite = KemSuite::DEFAULT;
     let ik = QlHandshakeRecord::Ik1(Ik1 {
         handshake_id: handshake_id(1),
-        transport_params: handshake_transport_params(65_536),
+        transport_params: Raw::new(handshake_transport_params(65_536)),
         skem_ciphertext: KemCiphertext::new(
             suite,
             vec![7; suite.ciphertext_len()].into_boxed_slice(),
@@ -110,7 +110,7 @@ fn handshake_record_round_trip_supports_ik_kk_and_xx() {
 
     let kk = QlHandshakeRecord::Kk1(Ik1 {
         handshake_id: handshake_id(2),
-        transport_params: handshake_transport_params(131_072),
+        transport_params: Raw::new(handshake_transport_params(131_072)),
         skem_ciphertext: KemCiphertext::new(
             suite,
             vec![11; suite.ciphertext_len()].into_boxed_slice(),
@@ -135,7 +135,7 @@ fn handshake_record_round_trip_supports_ik_kk_and_xx() {
     let xx = QlHandshakeRecord::Xx1(Xx1 {
         handshake_id: handshake_id(3),
         pairing_id: PairingId([3; PairingId::SIZE]),
-        transport_params: handshake_transport_params(196_608),
+        transport_params: Raw::new(handshake_transport_params(196_608)),
         ephemeral: KemPublicKey::new(suite, vec![17; suite.public_key_len()].into_boxed_slice())
             .unwrap(),
     });
@@ -235,7 +235,9 @@ fn ik_handshake_rejects_tampered_transport_params() {
         .unwrap();
 
     let mut m2 = responder_state.write_2(&crypto, handshake_id(89)).unwrap();
-    m2.transport_params.initial_stream_receive_window += 1;
+    m2.transport_params = Raw::new(handshake_transport_params(
+        m2.transport_params.value.initial_stream_receive_window + 1,
+    ));
 
     assert_eq!(
         initiator_state.read_2(&crypto, responder_to_initiator, &m2),
@@ -454,7 +456,9 @@ fn kk_handshake_rejects_tampered_transport_params() {
         .unwrap();
 
     let mut m2 = responder_state.write_2(&crypto, handshake_id(22)).unwrap();
-    m2.transport_params.initial_stream_receive_window += 1;
+    m2.transport_params = Raw::new(handshake_transport_params(
+        m2.transport_params.value.initial_stream_receive_window + 1,
+    ));
 
     assert_eq!(
         initiator_state.read_2(&crypto, responder_to_initiator, &m2),
@@ -576,7 +580,9 @@ fn xx_handshake_rejects_tampered_transport_params() {
         .unwrap();
 
     let mut m2 = responder_state.write_2(&crypto, handshake_id(32)).unwrap();
-    m2.transport_params.initial_stream_receive_window += 1;
+    m2.transport_params = Raw::new(handshake_transport_params(
+        m2.transport_params.value.initial_stream_receive_window + 1,
+    ));
 
     assert_eq!(
         initiator_state.read_2(&crypto, responder_to_initiator, &m2),
@@ -1051,12 +1057,14 @@ fn encoded_len_matches_encoding() {
             code: SessionCloseCode::PROTOCOL,
         }),
     );
+    let raw_params = Raw::new(params);
+    assert_encoded_len("Raw<TransportParams>", &raw_params);
     assert_encoded_len(
         "Xx1",
         &Xx1 {
             handshake_id: handshake_id(1),
             pairing_id: PairingId([4u8; PairingId::SIZE]),
-            transport_params: params,
+            transport_params: raw_params.clone(),
             ephemeral: kem_public_key(),
         },
     );
@@ -1064,7 +1072,7 @@ fn encoded_len_matches_encoding() {
         "Xx2",
         &Xx2 {
             handshake_id: handshake_id(2),
-            transport_params: params,
+            transport_params: raw_params.clone(),
             ekem_ciphertext: kem_ciphertext(),
             static_bundle: encrypted_peer_bundle(),
         },
@@ -1088,7 +1096,7 @@ fn encoded_len_matches_encoding() {
         "Ik1",
         &Ik1 {
             handshake_id: handshake_id(5),
-            transport_params: params,
+            transport_params: raw_params.clone(),
             skem_ciphertext: kem_ciphertext(),
             ephemeral: kem_public_key(),
             static_bundle: Some(encrypted_peer_bundle()),
@@ -1098,7 +1106,7 @@ fn encoded_len_matches_encoding() {
         "Ik1 without bundle",
         &Ik1 {
             handshake_id: handshake_id(5),
-            transport_params: params,
+            transport_params: raw_params.clone(),
             skem_ciphertext: kem_ciphertext(),
             ephemeral: kem_public_key(),
             static_bundle: None,
@@ -1108,7 +1116,7 @@ fn encoded_len_matches_encoding() {
         "Ik2",
         &Ik2 {
             handshake_id: handshake_id(6),
-            transport_params: params,
+            transport_params: raw_params,
             ekem_ciphertext: kem_ciphertext(),
             skem_ciphertext: encrypted_kem_ciphertext(),
         },

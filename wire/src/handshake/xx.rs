@@ -1,3 +1,4 @@
+use ql_codec::Raw;
 use ql_common::QID;
 
 use super::{
@@ -18,7 +19,7 @@ const PROTOCOL_XX: &[u8] = b"ql-wire:pq-xx:v1";
 pub struct Xx1 {
     pub handshake_id: HandshakeId,
     pub pairing_id: PairingId,
-    pub transport_params: TransportParams,
+    pub transport_params: Raw<TransportParams>,
     pub ephemeral: KemPublicKey,
 }
 
@@ -26,7 +27,7 @@ pub struct Xx1 {
 #[codec(frozen)]
 pub struct Xx2 {
     pub handshake_id: HandshakeId,
-    pub transport_params: TransportParams,
+    pub transport_params: Raw<TransportParams>,
     pub ekem_ciphertext: KemCiphertext,
     pub static_bundle: EncryptedPeerBundle,
 }
@@ -71,8 +72,8 @@ pub struct XxHandshake {
     local_ephemeral: Option<KemKeyPair>,
     remote_ephemeral: Option<KemPublicKey>,
     handshake_id: Option<HandshakeId>,
-    local_transport_params: TransportParams,
-    remote_transport_params: Option<TransportParams>,
+    local_transport_params: Raw<TransportParams>,
+    remote_transport_params: Option<Raw<TransportParams>>,
 }
 
 impl XxHandshake {
@@ -95,7 +96,7 @@ impl XxHandshake {
             local_ephemeral: None,
             remote_ephemeral: None,
             handshake_id: None,
-            local_transport_params,
+            local_transport_params: Raw::new(local_transport_params),
             remote_transport_params: None,
         }
     }
@@ -119,7 +120,7 @@ impl XxHandshake {
             local_ephemeral: None,
             remote_ephemeral: None,
             handshake_id: None,
-            local_transport_params,
+            local_transport_params: Raw::new(local_transport_params),
             remote_transport_params: None,
         }
     }
@@ -194,7 +195,7 @@ impl XxHandshake {
             HandshakeKind::Xx1,
             handshake_id,
             pairing_id,
-            self.local_transport_params,
+            &self.local_transport_params,
         );
         self.symmetric
             .mix_psk_pairing_token(crypto, self.pairing_token);
@@ -208,7 +209,7 @@ impl XxHandshake {
         Ok(Xx1 {
             handshake_id,
             pairing_id,
-            transport_params: self.local_transport_params,
+            transport_params: self.local_transport_params.clone(),
             ephemeral,
         })
     }
@@ -237,7 +238,7 @@ impl XxHandshake {
             HandshakeKind::Xx1,
             message.handshake_id,
             message.pairing_id,
-            message.transport_params,
+            &message.transport_params,
         );
         self.symmetric
             .mix_psk_pairing_token(crypto, self.pairing_token);
@@ -245,7 +246,7 @@ impl XxHandshake {
             .mix_hash_ephemeral(crypto, &message.ephemeral);
 
         self.remote_ephemeral = Some(message.ephemeral.clone());
-        self.remote_transport_params = Some(message.transport_params);
+        self.remote_transport_params = Some(message.transport_params.clone());
         self.step = XxStep::Send2;
         Ok(())
     }
@@ -267,7 +268,7 @@ impl XxHandshake {
             HandshakeKind::Xx2,
             handshake_id,
             self.pairing_token.id(crypto),
-            self.local_transport_params,
+            &self.local_transport_params,
         );
 
         let remote_ephemeral = self.remote_ephemeral.as_ref().ok_or(Error::InvalidState)?;
@@ -280,7 +281,7 @@ impl XxHandshake {
         self.step = XxStep::Recv3;
         Ok(Xx2 {
             handshake_id,
-            transport_params: self.local_transport_params,
+            transport_params: self.local_transport_params.clone(),
             ekem_ciphertext,
             static_bundle,
         })
@@ -304,7 +305,7 @@ impl XxHandshake {
             HandshakeKind::Xx2,
             message.handshake_id,
             self.pairing_token.id(crypto),
-            message.transport_params,
+            &message.transport_params,
         );
 
         let local_ephemeral = self.local_ephemeral.as_ref().ok_or(Error::InvalidState)?;
@@ -324,7 +325,7 @@ impl XxHandshake {
             decrypt_peer_bundle(crypto, &mut self.symmetric, &message.static_bundle)?;
         self.ensure_remote_bundle(&remote_bundle)?;
         self.remote_bundle = Some(remote_bundle);
-        self.remote_transport_params = Some(message.transport_params);
+        self.remote_transport_params = Some(message.transport_params.clone());
         self.step = XxStep::Send3;
         Ok(())
     }
@@ -346,7 +347,7 @@ impl XxHandshake {
             HandshakeKind::Xx3,
             handshake_id,
             self.pairing_token.id(crypto),
-            self.local_transport_params,
+            &self.local_transport_params,
         );
 
         let remote_bundle = self.remote_bundle.as_ref().ok_or(Error::InvalidState)?;
@@ -377,7 +378,10 @@ impl XxHandshake {
         }
         require_handshake_id(self.handshake_id.as_ref(), message.handshake_id)?;
         self.ensure_inbound_header(header)?;
-        let remote_transport_params = self.remote_transport_params.ok_or(Error::InvalidState)?;
+        let remote_transport_params = self
+            .remote_transport_params
+            .as_ref()
+            .ok_or(Error::InvalidState)?;
         mix_hash_pairing_handshake(
             &mut self.symmetric,
             crypto,
@@ -427,7 +431,7 @@ impl XxHandshake {
             HandshakeKind::Xx4,
             handshake_id,
             self.pairing_token.id(crypto),
-            self.local_transport_params,
+            &self.local_transport_params,
         );
 
         let remote_bundle = self.remote_bundle.as_ref().ok_or(Error::InvalidState)?;
@@ -455,7 +459,10 @@ impl XxHandshake {
         }
         require_handshake_id(self.handshake_id.as_ref(), message.handshake_id)?;
         self.ensure_inbound_header(header)?;
-        let remote_transport_params = self.remote_transport_params.ok_or(Error::InvalidState)?;
+        let remote_transport_params = self
+            .remote_transport_params
+            .as_ref()
+            .ok_or(Error::InvalidState)?;
         mix_hash_pairing_handshake(
             &mut self.symmetric,
             crypto,
@@ -489,7 +496,10 @@ impl XxHandshake {
             return Err(Error::InvalidState);
         }
         let remote_bundle = self.remote_bundle.ok_or(Error::InvalidState)?;
-        let remote_transport_params = self.remote_transport_params.ok_or(Error::InvalidState)?;
+        let remote_transport_params = self
+            .remote_transport_params
+            .ok_or(Error::InvalidState)?
+            .value;
         Ok(finalize_handshake(
             crypto,
             &self.symmetric,

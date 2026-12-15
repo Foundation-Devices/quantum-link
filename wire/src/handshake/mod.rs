@@ -1,6 +1,7 @@
 //! authenticated QuantumLink handshake patterns
 
-use ql_codec::{Decode, Encode, Output, Varint, Writer};
+use ql_codec::{Decode, Encode, Raw};
+use ql_common::QID;
 
 use crate::{
     Error, HandshakeKind, KemCiphertext, KemPublicKey, KemSuite, Nonce, PeerBundle, QlCrypto,
@@ -24,7 +25,8 @@ const PROTOCOL_IK: &[u8] = b"ql-wire:pq-ik:v1";
 const PROTOCOL_KK: &[u8] = b"ql-wire:pq-kk:v1";
 const HANDSHAKE_PREAMBLE_DOMAIN: &[u8] = b"ql-wire:handshake-preamble:v1";
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, ql_codec::Codec)]
+#[codec(frozen)]
 pub struct EncryptedKemCiphertext(pub Box<[u8]>);
 
 impl EncryptedKemCiphertext {
@@ -33,50 +35,13 @@ impl EncryptedKemCiphertext {
     }
 }
 
-impl Encode for EncryptedKemCiphertext {
-    fn encoded_len(&self) -> usize {
-        Varint(self.0.len() as u32).encoded_len() + self.0.len()
-    }
-
-    fn encode(&self, out: &mut Writer<impl Output>) {
-        Varint(self.0.len() as u32).encode(out);
-        out.put_slice(self.as_bytes());
-    }
-}
-
-impl ql_codec::DecodeValue for EncryptedKemCiphertext {
-    fn decode_value<B: ql_codec::ByteSlice>(
-        reader: &mut ql_codec::Reader<B>,
-    ) -> Result<Self, ql_codec::Error> {
-        let bytes = reader.take_len_prefixed()?;
-        Ok(Self(Box::from(&*bytes)))
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, ql_codec::Codec)]
+#[codec(frozen)]
 pub struct EncryptedPeerBundle(pub Box<[u8]>);
 
 impl EncryptedPeerBundle {
     pub fn as_bytes(&self) -> &[u8] {
         self.0.as_ref()
-    }
-}
-
-impl Encode for EncryptedPeerBundle {
-    fn encoded_len(&self) -> usize {
-        self.0.len()
-    }
-
-    fn encode(&self, out: &mut Writer<impl Output>) {
-        out.put_slice(self.as_bytes());
-    }
-}
-
-impl ql_codec::DecodeValue for EncryptedPeerBundle {
-    fn decode_value<B: ql_codec::ByteSlice>(
-        reader: &mut ql_codec::Reader<B>,
-    ) -> Result<Self, ql_codec::Error> {
-        Ok(Self(Box::from(&*reader.take_all())))
     }
 }
 
@@ -197,6 +162,12 @@ impl SymmetricState {
         self.mix_hash(crypto, public.as_bytes());
     }
 
+    fn mix_hash_static_key(&mut self, crypto: &impl QlCrypto, qid: QID, public_key: &KemPublicKey) {
+        self.mix_hash(crypto, &qid.0);
+        self.mix_hash(crypto, public_key.suite().tag());
+        self.mix_hash(crypto, public_key.as_bytes());
+    }
+
     fn mix_key(&mut self, crypto: &impl QlCrypto, input_key_material: &[u8]) {
         let (chaining_key, cipher_key) = hkdf2(crypto, &self.chaining_key, input_key_material);
         self.chaining_key = chaining_key;
@@ -266,7 +237,7 @@ fn mix_hash_routed_handshake(
     header: RouteHeader,
     kind: HandshakeKind,
     handshake_id: HandshakeId,
-    transport_params: TransportParams,
+    transport_params: &Raw<TransportParams>,
 ) {
     mix_hash_handshake_preamble(
         symmetric,
@@ -285,7 +256,7 @@ fn mix_hash_pairing_handshake(
     kind: HandshakeKind,
     handshake_id: HandshakeId,
     pairing_id: PairingId,
-    transport_params: TransportParams,
+    transport_params: &Raw<TransportParams>,
 ) {
     let preamble = (header, pairing_id).encode_vec();
     mix_hash_handshake_preamble(
@@ -304,13 +275,13 @@ fn mix_hash_handshake_preamble(
     header: &[u8],
     kind: HandshakeKind,
     handshake_id: HandshakeId,
-    transport_params: TransportParams,
+    transport_params: &Raw<TransportParams>,
 ) {
     symmetric.mix_hash(crypto, HANDSHAKE_PREAMBLE_DOMAIN);
     symmetric.mix_hash(crypto, header);
     symmetric.mix_hash(crypto, &[kind as u8]);
     symmetric.mix_hash(crypto, &handshake_id.encode_vec());
-    symmetric.mix_hash(crypto, &transport_params.encode_vec());
+    symmetric.mix_hash(crypto, &transport_params.bytes);
 }
 
 fn initialize_handshake_id(

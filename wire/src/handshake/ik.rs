@@ -1,6 +1,6 @@
 use std::borrow::Borrow;
 
-use ql_codec::{Encode, Output, Writer};
+use ql_codec::Raw;
 
 use super::{
     decrypt_kem_ciphertext, decrypt_peer_bundle, encrypt_kem_ciphertext, encrypt_peer_bundle,
@@ -13,66 +13,21 @@ use crate::{
     QlCrypto, QlIdentity,
 };
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, ql_codec::Codec)]
+#[codec(frozen)]
 pub struct Ik1 {
     pub handshake_id: HandshakeId,
-    pub transport_params: TransportParams,
+    pub transport_params: Raw<TransportParams>,
     pub skem_ciphertext: KemCiphertext,
     pub ephemeral: KemPublicKey,
     pub static_bundle: Option<EncryptedPeerBundle>,
-}
-
-impl Encode for Ik1 {
-    fn encoded_len(&self) -> usize {
-        self.handshake_id.encoded_len()
-            + self.transport_params.encoded_len()
-            + self.skem_ciphertext.encoded_len()
-            + self.ephemeral.encoded_len()
-            + self
-                .static_bundle
-                .as_ref()
-                .map_or(0, EncryptedPeerBundle::encoded_len)
-    }
-
-    fn encode(&self, out: &mut Writer<impl Output>) {
-        self.handshake_id.encode(out);
-        self.transport_params.encode(out);
-        self.skem_ciphertext.encode(out);
-        self.ephemeral.encode(out);
-        if let Some(static_bundle) = self.static_bundle.as_ref() {
-            static_bundle.encode(out);
-        }
-    }
-}
-
-impl ql_codec::DecodeValue for Ik1 {
-    fn decode_value<B: ql_codec::ByteSlice>(
-        reader: &mut ql_codec::Reader<B>,
-    ) -> Result<Self, ql_codec::Error> {
-        let handshake_id = reader.decode()?;
-        let transport_params = reader.decode()?;
-        let skem_ciphertext = reader.decode()?;
-        let ephemeral = reader.decode()?;
-        let static_bundle = if reader.is_empty() {
-            None
-        } else {
-            Some(reader.decode()?)
-        };
-        Ok(Self {
-            handshake_id,
-            transport_params,
-            skem_ciphertext,
-            ephemeral,
-            static_bundle,
-        })
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, ql_codec::Codec)]
 #[codec(frozen)]
 pub struct Ik2 {
     pub handshake_id: HandshakeId,
-    pub transport_params: TransportParams,
+    pub transport_params: Raw<TransportParams>,
     pub ekem_ciphertext: KemCiphertext,
     pub skem_ciphertext: EncryptedKemCiphertext,
 }
@@ -103,7 +58,7 @@ pub struct IkHandshake<I = QlIdentity> {
     local_ephemeral: Option<KemKeyPair>,
     remote_ephemeral: Option<KemPublicKey>,
     handshake_id: Option<HandshakeId>,
-    local_transport_params: TransportParams,
+    local_transport_params: Raw<TransportParams>,
     remote_transport_params: Option<TransportParams>,
 }
 
@@ -128,7 +83,7 @@ impl<I: Borrow<QlIdentity>> IkHandshake<I> {
     ) -> Self {
         let suite = local.borrow().public_key.suite();
         let mut symmetric = SymmetricState::new(crypto, PROTOCOL_IK, suite);
-        symmetric.mix_hash(crypto, &remote_bundle.encode_vec());
+        symmetric.mix_hash_static_key(crypto, remote_bundle.qid, &remote_bundle.public_key);
         Self::new(
             IkPattern::Ik,
             Role::Initiator,
@@ -145,9 +100,10 @@ impl<I: Borrow<QlIdentity>> IkHandshake<I> {
         expected_remote: Option<PeerBundle>,
         local_transport_params: TransportParams,
     ) -> Self {
-        let suite = local.borrow().public_key.suite();
+        let local_ref = local.borrow();
+        let suite = local_ref.public_key.suite();
         let mut symmetric = SymmetricState::new(crypto, PROTOCOL_IK, suite);
-        symmetric.mix_hash(crypto, &local.borrow().bundle().encode_vec());
+        symmetric.mix_hash_static_key(crypto, local_ref.qid, &local_ref.public_key);
         Self::new(
             IkPattern::Ik,
             Role::Responder,
@@ -164,10 +120,11 @@ impl<I: Borrow<QlIdentity>> IkHandshake<I> {
         remote_bundle: PeerBundle,
         local_transport_params: TransportParams,
     ) -> Self {
-        let suite = local.borrow().public_key.suite();
+        let local_ref = local.borrow();
+        let suite = local_ref.public_key.suite();
         let mut symmetric = SymmetricState::new(crypto, PROTOCOL_KK, suite);
-        symmetric.mix_hash(crypto, &local.borrow().bundle().encode_vec());
-        symmetric.mix_hash(crypto, &remote_bundle.encode_vec());
+        symmetric.mix_hash_static_key(crypto, local_ref.qid, &local_ref.public_key);
+        symmetric.mix_hash_static_key(crypto, remote_bundle.qid, &remote_bundle.public_key);
         Self::new(
             IkPattern::Kk,
             Role::Initiator,
@@ -184,10 +141,11 @@ impl<I: Borrow<QlIdentity>> IkHandshake<I> {
         remote_bundle: PeerBundle,
         local_transport_params: TransportParams,
     ) -> Self {
-        let suite = local.borrow().public_key.suite();
+        let local_ref = local.borrow();
+        let suite = local_ref.public_key.suite();
         let mut symmetric = SymmetricState::new(crypto, PROTOCOL_KK, suite);
-        symmetric.mix_hash(crypto, &remote_bundle.encode_vec());
-        symmetric.mix_hash(crypto, &local.borrow().bundle().encode_vec());
+        symmetric.mix_hash_static_key(crypto, remote_bundle.qid, &remote_bundle.public_key);
+        symmetric.mix_hash_static_key(crypto, local_ref.qid, &local_ref.public_key);
         Self::new(
             IkPattern::Kk,
             Role::Responder,
@@ -219,7 +177,7 @@ impl<I: Borrow<QlIdentity>> IkHandshake<I> {
             local_ephemeral: None,
             remote_ephemeral: None,
             handshake_id: None,
-            local_transport_params,
+            local_transport_params: Raw::new(local_transport_params),
             remote_transport_params: None,
         }
     }
@@ -255,7 +213,7 @@ impl<I: Borrow<QlIdentity>> IkHandshake<I> {
                 IkPattern::Kk => HandshakeKind::Kk1,
             },
             handshake_id,
-            self.local_transport_params,
+            &self.local_transport_params,
         );
 
         let (skem_ciphertext, skem_secret) = crypto.kem_encapsulate(&remote_bundle.public_key)?;
@@ -280,7 +238,7 @@ impl<I: Borrow<QlIdentity>> IkHandshake<I> {
         self.step = Step::Recv2;
         Ok(Ik1 {
             handshake_id,
-            transport_params: self.local_transport_params,
+            transport_params: self.local_transport_params.clone(),
             skem_ciphertext,
             ephemeral,
             static_bundle,
@@ -312,7 +270,7 @@ impl<I: Borrow<QlIdentity>> IkHandshake<I> {
                 IkPattern::Kk => HandshakeKind::Kk1,
             },
             message.handshake_id,
-            message.transport_params,
+            &message.transport_params,
         );
         self.symmetric
             .mix_hash(crypto, message.skem_ciphertext.as_bytes());
@@ -350,7 +308,7 @@ impl<I: Borrow<QlIdentity>> IkHandshake<I> {
             _ => return Err(Error::InvalidState),
         }
 
-        self.remote_transport_params = Some(message.transport_params);
+        self.remote_transport_params = Some(message.transport_params.value);
         self.step = Step::Send2;
         Ok(())
     }
@@ -378,7 +336,7 @@ impl<I: Borrow<QlIdentity>> IkHandshake<I> {
                 IkPattern::Kk => HandshakeKind::Kk2,
             },
             handshake_id,
-            self.local_transport_params,
+            &self.local_transport_params,
         );
 
         let remote_ephemeral = self.remote_ephemeral.as_ref().ok_or(Error::InvalidState)?;
@@ -399,7 +357,7 @@ impl<I: Borrow<QlIdentity>> IkHandshake<I> {
         self.step = Step::Done;
         Ok(Ik2 {
             handshake_id,
-            transport_params: self.local_transport_params,
+            transport_params: self.local_transport_params.clone(),
             ekem_ciphertext,
             skem_ciphertext,
         })
@@ -425,7 +383,7 @@ impl<I: Borrow<QlIdentity>> IkHandshake<I> {
                 IkPattern::Kk => HandshakeKind::Kk2,
             },
             message.handshake_id,
-            message.transport_params,
+            &message.transport_params,
         );
 
         let local_ephemeral = self.local_ephemeral.as_ref().ok_or(Error::InvalidState)?;
@@ -450,7 +408,7 @@ impl<I: Borrow<QlIdentity>> IkHandshake<I> {
         self.symmetric
             .mix_key_and_hash(crypto, skem_secret.as_bytes());
 
-        self.remote_transport_params = Some(message.transport_params);
+        self.remote_transport_params = Some(message.transport_params.value);
         self.step = Step::Done;
         Ok(())
     }
