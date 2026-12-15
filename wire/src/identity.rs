@@ -1,14 +1,15 @@
 use ql_common::QID;
 
-use crate::{derive_qid, Error, MlKemKeyPair, MlKemPrivateKey, MlKemPublicKey, QlCrypto, QlHash};
+use crate::{
+    derive_qid, Error, KemKeyPair, KemPrivateKey, KemPublicKey, KemSuite, QlCrypto, QlHash,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, ql_codec::Codec)]
-#[codec(frozen)]
 pub struct PeerBundle {
     pub version: u16,
     pub qid: QID,
     pub capabilities: u32,
-    pub mlkem_public_key: MlKemPublicKey,
+    pub public_key: KemPublicKey,
     pub name: String,
 }
 
@@ -16,7 +17,7 @@ impl PeerBundle {
     pub const VERSION: u16 = 1;
 
     pub fn validate(&self, crypto: &impl QlHash) -> Result<(), Error> {
-        if self.version != Self::VERSION || self.qid != derive_qid(crypto, &self.mlkem_public_key) {
+        if self.version != Self::VERSION || self.qid != derive_qid(crypto, &self.public_key) {
             return Err(Error::InvalidRemoteBundle);
         }
         Ok(())
@@ -24,11 +25,10 @@ impl PeerBundle {
 }
 
 #[derive(Debug, Clone, ql_codec::Codec)]
-#[codec(frozen)]
 pub struct QlIdentity {
     pub qid: QID,
-    pub mlkem_private_key: MlKemPrivateKey,
-    pub mlkem_public_key: MlKemPublicKey,
+    pub private_key: KemPrivateKey,
+    pub public_key: KemPublicKey,
     pub capabilities: u32,
     pub name: String,
 }
@@ -36,15 +36,15 @@ pub struct QlIdentity {
 impl QlIdentity {
     pub fn new(
         crypto: &impl QlHash,
-        mlkem_private_key: MlKemPrivateKey,
-        mlkem_public_key: MlKemPublicKey,
+        private_key: KemPrivateKey,
+        public_key: KemPublicKey,
         name: impl Into<String>,
     ) -> Self {
-        let qid = derive_qid(crypto, &mlkem_public_key);
+        let qid = derive_qid(crypto, &public_key);
         Self {
             qid,
-            mlkem_private_key,
-            mlkem_public_key,
+            private_key,
+            public_key,
             capabilities: 0,
             name: name.into(),
         }
@@ -55,13 +55,13 @@ impl QlIdentity {
             version: PeerBundle::VERSION,
             qid: self.qid,
             capabilities: self.capabilities,
-            mlkem_public_key: self.mlkem_public_key.clone(),
+            public_key: self.public_key.clone(),
             name: self.name.clone(),
         }
     }
 }
 
 pub fn generate_identity(crypto: &impl QlCrypto, name: impl Into<String>) -> QlIdentity {
-    let MlKemKeyPair { private, public } = crypto.mlkem_generate_keypair();
+    let KemKeyPair { private, public } = crypto.kem_generate_keypair(KemSuite::DEFAULT);
     QlIdentity::new(crypto, private, public, name)
 }

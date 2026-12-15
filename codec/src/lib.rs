@@ -63,6 +63,7 @@ mod aligned;
 mod buf_view;
 mod codec;
 mod error;
+mod raw;
 mod reader;
 mod reference;
 mod slice;
@@ -77,6 +78,7 @@ pub use codec::{
 pub use error::Error;
 #[cfg(feature = "derive")]
 pub use ql_codec_macro::Codec;
+pub use raw::Raw;
 pub use reader::Reader;
 pub use reference::{Ref, Target};
 pub use slice::ByteSlice;

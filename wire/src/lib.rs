@@ -17,7 +17,7 @@ mod pq;
 mod qid;
 mod record;
 #[cfg(any(feature = "software-crypto", test))]
-mod testing;
+mod software_crypto;
 
 pub use crypto::*;
 pub use encrypted::*;
@@ -30,7 +30,7 @@ pub use pq::*;
 pub use qid::*;
 pub use record::*;
 #[cfg(any(feature = "software-crypto", test))]
-pub use testing::*;
+pub use software_crypto::*;
 
 pub const QL_WIRE_VERSION: u8 = 2;
 pub const ENCRYPTED_MESSAGE_AUTH_SIZE: usize = 16;

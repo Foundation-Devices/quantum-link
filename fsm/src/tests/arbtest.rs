@@ -3,10 +3,11 @@ use std::{
     time::Duration,
 };
 
-extern crate proptest as proptest_crate;
-
+use ::arbtest::{
+    arbitrary::{Result as ArbResult, Unstructured},
+    arbtest,
+};
 use bytes::Bytes;
-use proptest_crate::{collection::vec, prelude::*, test_runner::TestCaseResult};
 use ql_common::{ResetCode, StreamId};
 
 use super::*;
@@ -207,15 +208,15 @@ impl Runner {
         }
     }
 
-    fn run(&mut self, actions: &[Action]) -> TestCaseResult {
+    fn run(&mut self, actions: &[Action]) {
         for action in actions {
             self.apply(action);
-            self.observe_and_assert()?;
+            self.observe_and_assert();
         }
 
-        self.cleanup()?;
-        self.observe_and_assert()?;
-        self.assert_quiesced()
+        self.cleanup();
+        self.observe_and_assert();
+        self.assert_quiesced();
     }
 
     #[allow(clippy::cognitive_complexity, clippy::too_many_lines)]
@@ -351,19 +352,19 @@ impl Runner {
         }
     }
 
-    fn observe_and_assert(&mut self) -> TestCaseResult {
+    fn observe_and_assert(&mut self) {
         self.drain_reads(Side::A);
         self.drain_reads(Side::B);
         let events_a = self.harness.drain_events(Side::A);
         let events_b = self.harness.drain_events(Side::B);
-        self.process_events(Side::A, events_a)?;
-        self.process_events(Side::B, events_b)?;
-        self.assert_prefix_invariants()?;
-        self.assert_legal_link_state()?;
-        self.assert_receive_errors()
+        self.process_events(Side::A, events_a);
+        self.process_events(Side::B, events_b);
+        self.assert_prefix_invariants();
+        self.assert_legal_link_state();
+        self.assert_receive_errors();
     }
 
-    fn cleanup(&mut self) -> TestCaseResult {
+    fn cleanup(&mut self) {
         let tick = self
             .harness
             .a
@@ -381,17 +382,15 @@ impl Runner {
             self.flush_pending_in_order();
             self.capture_all_outbound();
             self.flush_pending_in_order();
-            self.observe_and_assert()?;
+            self.observe_and_assert();
             self.harness.advance(tick);
             self.harness.on_timer(Side::A);
             self.harness.on_timer(Side::B);
             self.capture_all_outbound();
             self.flush_pending_in_order();
-            self.observe_and_assert()?;
+            self.observe_and_assert();
             self.reject_all_taken();
         }
-
-        Ok(())
     }
 
     fn drain_reads(&mut self, side: Side) {
@@ -406,7 +405,7 @@ impl Runner {
         }
     }
 
-    fn process_events(&mut self, side: Side, events: Vec<Event>) -> TestCaseResult {
+    fn process_events(&mut self, side: Side, events: Vec<Event>) {
         for event in events {
             match event {
                 Event::NewPeer => {}
@@ -414,22 +413,22 @@ impl Runner {
                     self.events[side.idx()].note_peer_status(status);
                 }
                 Event::Opened(stream_id) => {
-                    prop_assert!(
+                    assert!(
                         self.known_streams.contains(&stream_id),
                         "side {side:?} emitted Opened for unknown stream {stream_id:?}"
                     );
-                    prop_assert!(
+                    assert!(
                         self.events[side.idx()].opened.insert(stream_id),
                         "side {side:?} emitted duplicate Opened for {stream_id:?}"
                     );
                 }
                 Event::SessionClosed { .. } | Event::Unpaired { .. } => {
                     let state = &mut self.events[side.idx()];
-                    prop_assert!(
+                    assert!(
                         state.session_epoch > 0,
                         "side {side:?} emitted terminal event without a connected session"
                     );
-                    prop_assert!(
+                    assert!(
                         state.session_closed_epoch != Some(state.session_epoch),
                         "side {side:?} emitted duplicate terminal event in session epoch {}",
                         state.session_epoch
@@ -438,45 +437,39 @@ impl Runner {
                 }
             }
         }
-
-        Ok(())
     }
 
-    fn assert_prefix_invariants(&self) -> TestCaseResult {
+    fn assert_prefix_invariants(&self) {
         for side in [Side::A, Side::B] {
             for (stream_id, received) in &self.received[side.idx()] {
                 let expected = self.expected[side.idx()]
                     .get(stream_id)
                     .map_or(&[][..], Vec::as_slice);
-                prop_assert!(
+                assert!(
                     expected.starts_with(received),
                     "side {side:?} observed non-prefix bytes on {stream_id:?}: received={received:?} expected={expected:?}"
                 );
             }
         }
-
-        Ok(())
     }
 
-    fn assert_legal_link_state(&self) -> TestCaseResult {
+    fn assert_legal_link_state(&self) {
         let a_connected = matches!(self.harness.a.fsm.state.link, LinkState::Connected(_));
         let b_connected = matches!(self.harness.b.fsm.state.link, LinkState::Connected(_));
 
-        prop_assert!(
+        assert!(
             !a_connected || self.harness.a.fsm.peer().is_some(),
             "side A reached Connected without a bound peer"
         );
-        prop_assert!(
+        assert!(
             !b_connected || self.harness.b.fsm.peer().is_some(),
             "side B reached Connected without a bound peer"
         );
-
-        Ok(())
     }
 
-    fn assert_receive_errors(&self) -> TestCaseResult {
+    fn assert_receive_errors(&self) {
         for (side, error) in &self.receive_errors {
-            prop_assert!(
+            assert!(
                 matches!(
                     error,
                     ReceiveError::NoSession
@@ -500,29 +493,22 @@ impl Runner {
                 "unexpected receive error on side {side:?}: {error:?}"
             );
         }
-
-        Ok(())
     }
 
-    fn assert_expected_delivered(&self, side: Side) -> TestCaseResult {
+    fn assert_expected_delivered(&self, side: Side) {
         for (stream_id, expected) in &self.expected[side.idx()] {
             let received = self.received[side.idx()]
                 .get(stream_id)
                 .map_or(&[][..], Vec::as_slice);
-            prop_assert_eq!(
-                received,
-                expected,
-                "side {:?} did not receive full payload for {:?}",
-                side,
-                stream_id
+            assert_eq!(
+                received, expected,
+                "side {side:?} did not receive full payload for {stream_id:?}"
             );
         }
-
-        Ok(())
     }
 
-    fn assert_no_stream_events(&self) -> TestCaseResult {
-        prop_assert!(
+    fn assert_no_stream_events(&self) {
+        assert!(
             self.known_streams.is_empty()
                 && self
                     .events
@@ -530,18 +516,16 @@ impl Runner {
                     .all(|events| { events.opened.is_empty() }),
             "handshake-only property observed stream activity"
         );
-        Ok(())
     }
 
-    fn assert_no_taken_writes(&self) -> TestCaseResult {
-        prop_assert!(
+    fn assert_no_taken_writes(&self) {
+        assert!(
             self.taken.iter().all(Vec::is_empty),
             "cleanup left taken writes queued"
         );
-        Ok(())
     }
 
-    fn assert_quiesced(&mut self) -> TestCaseResult {
+    fn assert_quiesced(&mut self) {
         self.reject_all_taken();
 
         for _ in 0..8 {
@@ -550,11 +534,11 @@ impl Runner {
                 break;
             }
             self.flush_pending_in_order();
-            self.observe_and_assert()?;
+            self.observe_and_assert();
         }
 
         self.capture_all_outbound();
-        prop_assert!(
+        assert!(
             self.pending.iter().all(Vec::is_empty) && self.taken.iter().all(Vec::is_empty),
             "cleanup did not quiesce: taken_a={} taken_b={} pending_a={} pending_b={}",
             self.taken[Side::A.idx()].len(),
@@ -562,8 +546,6 @@ impl Runner {
             self.pending[Side::A.idx()].len(),
             self.pending[Side::B.idx()].len()
         );
-
-        Ok(())
     }
 
     fn capture_all_outbound(&mut self) {
@@ -690,188 +672,228 @@ fn opposite(side: Side) -> Side {
     }
 }
 
-fn side_strategy() -> impl Strategy<Value = Side> {
-    prop_oneof![Just(Side::A), Just(Side::B)]
+fn arb_side(u: &mut Unstructured<'_>) -> ArbResult<Side> {
+    Ok(if u.arbitrary()? { Side::A } else { Side::B })
 }
 
-fn side_action(f: fn(Side) -> Action) -> impl Strategy<Value = Action> {
-    side_strategy().prop_map(f)
+fn arb_bytes(u: &mut Unstructured<'_>, min: usize, max: usize) -> ArbResult<Vec<u8>> {
+    let len = u.int_in_range(min..=max)?;
+    Ok(u.bytes(len)?.to_vec())
 }
 
-fn side_usize_action(
-    values: impl Strategy<Value = usize>,
-    f: fn(Side, usize) -> Action,
-) -> impl Strategy<Value = Action> {
-    (side_strategy(), values).prop_map(move |(side, value)| f(side, value))
+fn arb_actions(
+    u: &mut Unstructured<'_>,
+    max_len: usize,
+    gen: impl Fn(&mut Unstructured<'_>) -> ArbResult<Action>,
+) -> ArbResult<Vec<Action>> {
+    let len = u.int_in_range(1..=max_len)?;
+    let mut actions = Vec::with_capacity(len);
+    for _ in 0..len {
+        actions.push(gen(u)?);
+    }
+    Ok(actions)
 }
 
-fn side_usize_vec_action(
-    values: impl Strategy<Value = usize>,
-    bytes: impl Strategy<Value = Vec<u8>>,
-    f: fn(Side, usize, Vec<u8>) -> Action,
-) -> impl Strategy<Value = Action> {
-    (side_strategy(), values, bytes).prop_map(move |(side, value, bytes)| f(side, value, bytes))
-}
-
-fn handshake_action_strategy() -> impl Strategy<Value = Action> {
-    let queue_index = 0usize..6;
-    prop_oneof![
-        side_action(Action::ConnectIk),
-        side_action(Action::ConnectKk),
-        (0u8..40).prop_map(Action::AdvanceMs),
-        side_action(Action::OnTimer),
-        Just(Action::OnTimerBoth),
-        Just(Action::Pump),
-        side_action(Action::TakeNext),
-        side_usize_action(queue_index.clone(), Action::confirm_taken),
-        side_usize_action(queue_index.clone(), Action::reject_taken),
-        side_action(Action::CaptureNext),
-        side_action(Action::DeliverNext),
-        side_action(Action::DropNext),
-        side_usize_action(queue_index.clone(), Action::deliver_queued),
-        side_usize_action(queue_index.clone(), Action::duplicate_queued),
-        side_usize_action(queue_index, Action::drop_queued),
-    ]
-}
-
-fn connected_action_strategy() -> impl Strategy<Value = Action> {
-    let bytes = vec(any::<u8>(), 0..24);
-    let slot = 0usize..SLOT_COUNT;
-    let queue_index = 0usize..6;
-    prop_oneof![
-        (0u8..30).prop_map(Action::AdvanceMs),
-        side_action(Action::OnTimer),
-        Just(Action::OnTimerBoth),
-        Just(Action::Pump),
-        side_action(Action::TakeNext),
-        side_usize_action(queue_index.clone(), Action::confirm_taken),
-        side_usize_action(queue_index.clone(), Action::reject_taken),
-        side_action(Action::CaptureNext),
-        side_action(Action::DeliverNext),
-        side_action(Action::DropNext),
-        side_usize_action(queue_index.clone(), Action::deliver_queued),
-        side_usize_action(queue_index.clone(), Action::duplicate_queued),
-        side_usize_action(queue_index, Action::drop_queued),
-        side_usize_action(slot.clone(), Action::open_stream),
-        side_usize_vec_action(slot.clone(), bytes, Action::write),
-        side_usize_action(slot.clone(), Action::finish),
-        side_usize_action(slot, Action::reset),
-    ]
-}
-
-fn write_tracking_action_strategy() -> impl Strategy<Value = Action> {
-    let bytes = vec(any::<u8>(), 0..16);
-    let slot = 0usize..SLOT_COUNT;
-    let queue_index = 0usize..6;
-    prop_oneof![
-        side_usize_action(slot.clone(), Action::open_stream),
-        side_usize_vec_action(slot, bytes, Action::write),
-        side_action(Action::TakeNext),
-        side_usize_action(queue_index.clone(), Action::confirm_taken),
-        side_usize_action(queue_index.clone(), Action::reject_taken),
-        side_usize_action(queue_index.clone(), Action::deliver_queued),
-        side_usize_action(queue_index.clone(), Action::duplicate_queued),
-        side_usize_action(queue_index, Action::drop_queued),
-        Just(Action::Pump),
-        side_action(Action::OnTimer),
-        Just(Action::OnTimerBoth),
-        (0u8..20).prop_map(Action::AdvanceMs),
-    ]
-}
-
-fn packet_loss_recovery_action_strategy() -> impl Strategy<Value = Action> {
-    let queue_index = 0usize..16;
-    prop_oneof![
-        (0u8..20).prop_map(Action::AdvanceMs),
-        side_action(Action::OnTimer),
-        Just(Action::OnTimerBoth),
-        Just(Action::Pump),
-        side_usize_action(queue_index.clone(), Action::deliver_queued),
-        side_usize_action(queue_index.clone(), Action::duplicate_queued),
-        side_usize_action(queue_index, Action::drop_queued),
-    ]
-}
-
-fn terminal_action_strategy() -> impl Strategy<Value = Action> {
-    let bytes = vec(any::<u8>(), 0..16);
-    let slot = 0usize..SLOT_COUNT;
-    let queue_index = 0usize..6;
-    prop_oneof![
-        side_usize_action(slot.clone(), Action::open_stream),
-        side_usize_vec_action(slot.clone(), bytes, Action::write),
-        side_usize_action(slot.clone(), Action::finish),
-        side_usize_action(slot, Action::reset),
-        side_action(Action::TakeNext),
-        side_usize_action(queue_index.clone(), Action::confirm_taken),
-        side_usize_action(queue_index.clone(), Action::reject_taken),
-        side_usize_action(queue_index.clone(), Action::deliver_queued),
-        side_usize_action(queue_index.clone(), Action::duplicate_queued),
-        side_usize_action(queue_index, Action::drop_queued),
-        Just(Action::Pump),
-        side_action(Action::OnTimer),
-        Just(Action::OnTimerBoth),
-        (0u8..20).prop_map(Action::AdvanceMs),
-    ]
-}
-
-proptest_crate::proptest! {
-    #![proptest_config(ProptestConfig {
-        cases: 24,
-        max_shrink_iters: 10_000,
-        .. ProptestConfig::default()
-    })]
-
-    #[test]
-    fn randomized_handshake_actions_quiesce(actions in vec(handshake_action_strategy(), 1..64)) {
+#[test]
+fn randomized_handshake_actions_quiesce() {
+    arbtest(|u| {
+        let actions = arb_actions(u, 63, |u| match u.int_in_range(0..=14)? {
+            0 => Ok(Action::ConnectIk(arb_side(u)?)),
+            1 => Ok(Action::ConnectKk(arb_side(u)?)),
+            2 => Ok(Action::AdvanceMs(u.int_in_range(0..=39)?)),
+            3 => Ok(Action::OnTimer(arb_side(u)?)),
+            4 => Ok(Action::OnTimerBoth),
+            5 => Ok(Action::Pump),
+            6 => Ok(Action::TakeNext(arb_side(u)?)),
+            7 => Ok(Action::confirm_taken(arb_side(u)?, u.int_in_range(0..=5)?)),
+            8 => Ok(Action::reject_taken(arb_side(u)?, u.int_in_range(0..=5)?)),
+            9 => Ok(Action::CaptureNext(arb_side(u)?)),
+            10 => Ok(Action::DeliverNext(arb_side(u)?)),
+            11 => Ok(Action::DropNext(arb_side(u)?)),
+            12 => Ok(Action::deliver_queued(arb_side(u)?, u.int_in_range(0..=5)?)),
+            13 => Ok(Action::duplicate_queued(
+                arb_side(u)?,
+                u.int_in_range(0..=5)?,
+            )),
+            _ => Ok(Action::drop_queued(arb_side(u)?, u.int_in_range(0..=5)?)),
+        })?;
         let mut runner = Runner::handshake();
-        runner.run(&actions)?;
-        runner.assert_no_stream_events()?;
-    }
+        runner.run(&actions);
+        runner.assert_no_stream_events();
+        Ok(())
+    });
+}
 
-    #[test]
-    fn randomized_stream_actions_preserve_integrity(actions in vec(connected_action_strategy(), 1..80)) {
+#[test]
+fn randomized_stream_actions_preserve_integrity() {
+    arbtest(|u| {
+        let actions = arb_actions(u, 79, |u| match u.int_in_range(0..=16)? {
+            0 => Ok(Action::AdvanceMs(u.int_in_range(0..=29)?)),
+            1 => Ok(Action::OnTimer(arb_side(u)?)),
+            2 => Ok(Action::OnTimerBoth),
+            3 => Ok(Action::Pump),
+            4 => Ok(Action::TakeNext(arb_side(u)?)),
+            5 => Ok(Action::confirm_taken(arb_side(u)?, u.int_in_range(0..=5)?)),
+            6 => Ok(Action::reject_taken(arb_side(u)?, u.int_in_range(0..=5)?)),
+            7 => Ok(Action::CaptureNext(arb_side(u)?)),
+            8 => Ok(Action::DeliverNext(arb_side(u)?)),
+            9 => Ok(Action::DropNext(arb_side(u)?)),
+            10 => Ok(Action::deliver_queued(arb_side(u)?, u.int_in_range(0..=5)?)),
+            11 => Ok(Action::duplicate_queued(
+                arb_side(u)?,
+                u.int_in_range(0..=5)?,
+            )),
+            12 => Ok(Action::drop_queued(arb_side(u)?, u.int_in_range(0..=5)?)),
+            13 => Ok(Action::open_stream(
+                arb_side(u)?,
+                u.int_in_range(0..=SLOT_COUNT - 1)?,
+            )),
+            14 => Ok(Action::write(
+                arb_side(u)?,
+                u.int_in_range(0..=SLOT_COUNT - 1)?,
+                arb_bytes(u, 0, 23)?,
+            )),
+            15 => Ok(Action::finish(
+                arb_side(u)?,
+                u.int_in_range(0..=SLOT_COUNT - 1)?,
+            )),
+            _ => Ok(Action::reset(
+                arb_side(u)?,
+                u.int_in_range(0..=SLOT_COUNT - 1)?,
+            )),
+        })?;
         let mut runner = Runner::connected();
-        runner.run(&actions)?;
-    }
+        runner.run(&actions);
+        Ok(())
+    });
+}
 
-    #[test]
-    fn randomized_write_tracking_actions_quiesce(actions in vec(write_tracking_action_strategy(), 1..80)) {
+#[test]
+fn randomized_write_tracking_actions_quiesce() {
+    arbtest(|u| {
+        let actions = arb_actions(u, 79, |u| match u.int_in_range(0..=11)? {
+            0 => Ok(Action::open_stream(
+                arb_side(u)?,
+                u.int_in_range(0..=SLOT_COUNT - 1)?,
+            )),
+            1 => Ok(Action::write(
+                arb_side(u)?,
+                u.int_in_range(0..=SLOT_COUNT - 1)?,
+                arb_bytes(u, 0, 15)?,
+            )),
+            2 => Ok(Action::TakeNext(arb_side(u)?)),
+            3 => Ok(Action::confirm_taken(arb_side(u)?, u.int_in_range(0..=5)?)),
+            4 => Ok(Action::reject_taken(arb_side(u)?, u.int_in_range(0..=5)?)),
+            5 => Ok(Action::deliver_queued(arb_side(u)?, u.int_in_range(0..=5)?)),
+            6 => Ok(Action::duplicate_queued(
+                arb_side(u)?,
+                u.int_in_range(0..=5)?,
+            )),
+            7 => Ok(Action::drop_queued(arb_side(u)?, u.int_in_range(0..=5)?)),
+            8 => Ok(Action::Pump),
+            9 => Ok(Action::OnTimer(arb_side(u)?)),
+            10 => Ok(Action::OnTimerBoth),
+            _ => Ok(Action::AdvanceMs(u.int_in_range(0..=19)?)),
+        })?;
         let mut runner = Runner::connected();
-        runner.run(&actions)?;
-        runner.assert_no_taken_writes()?;
-    }
+        runner.run(&actions);
+        runner.assert_no_taken_writes();
+        Ok(())
+    });
+}
 
-    #[test]
-    fn randomized_session_packet_loss_recovers(
-        payload in vec(any::<u8>(), 512..2048),
-        actions in vec(packet_loss_recovery_action_strategy(), 1..96),
-    ) {
-        let config = QlFsmConfig { session: SessionConfig { ack_delay: Duration::from_millis(1), retransmit_timeout: Duration::from_millis(10), record_max_size: ql_wire::SessionRecordBuilder::MIN_CAPACITY + 94, pending_ack_range_limit: 512, ..SessionConfig::default() }, ..QlFsmConfig::default() };
+#[test]
+fn randomized_session_packet_loss_recovers() {
+    arbtest(|u| {
+        let payload = arb_bytes(u, 512, 2047)?;
+        let actions = arb_actions(u, 95, |u| match u.int_in_range(0..=6)? {
+            0 => Ok(Action::AdvanceMs(u.int_in_range(0..=19)?)),
+            1 => Ok(Action::OnTimer(arb_side(u)?)),
+            2 => Ok(Action::OnTimerBoth),
+            3 => Ok(Action::Pump),
+            4 => Ok(Action::deliver_queued(
+                arb_side(u)?,
+                u.int_in_range(0..=15)?,
+            )),
+            5 => Ok(Action::duplicate_queued(
+                arb_side(u)?,
+                u.int_in_range(0..=15)?,
+            )),
+            _ => Ok(Action::drop_queued(arb_side(u)?, u.int_in_range(0..=15)?)),
+        })?;
+
+        let config = QlFsmConfig {
+            session: SessionConfig {
+                ack_delay: Duration::from_millis(1),
+                retransmit_timeout: Duration::from_millis(10),
+                record_max_size: ql_wire::SessionRecordBuilder::MIN_CAPACITY + 94,
+                pending_ack_range_limit: 512,
+                ..SessionConfig::default()
+            },
+            ..QlFsmConfig::default()
+        };
         let mut runner = Runner::connected_with_config(config);
 
         runner.apply(&Action::open_stream(Side::A, 0));
-        runner.observe_and_assert()?;
+        runner.observe_and_assert();
 
         runner.apply(&Action::write(Side::A, 0, payload));
-        runner.observe_and_assert()?;
+        runner.observe_and_assert();
 
         runner.apply(&Action::finish(Side::A, 0));
-        runner.observe_and_assert()?;
+        runner.observe_and_assert();
 
         for action in &actions {
             runner.apply(action);
-            runner.observe_and_assert()?;
+            runner.observe_and_assert();
         }
 
-        runner.cleanup()?;
-        runner.observe_and_assert()?;
-        runner.assert_expected_delivered(Side::B)?;
-        runner.assert_quiesced()?;
-    }
+        runner.cleanup();
+        runner.observe_and_assert();
+        runner.assert_expected_delivered(Side::B);
+        runner.assert_quiesced();
+        Ok(())
+    })
+    .size_min(1024);
+}
 
-    #[test]
-    fn randomized_terminal_actions_quiesce(actions in vec(terminal_action_strategy(), 1..80)) {
+#[test]
+fn randomized_terminal_actions_quiesce() {
+    arbtest(|u| {
+        let actions = arb_actions(u, 79, |u| match u.int_in_range(0..=13)? {
+            0 => Ok(Action::open_stream(
+                arb_side(u)?,
+                u.int_in_range(0..=SLOT_COUNT - 1)?,
+            )),
+            1 => Ok(Action::write(
+                arb_side(u)?,
+                u.int_in_range(0..=SLOT_COUNT - 1)?,
+                arb_bytes(u, 0, 15)?,
+            )),
+            2 => Ok(Action::finish(
+                arb_side(u)?,
+                u.int_in_range(0..=SLOT_COUNT - 1)?,
+            )),
+            3 => Ok(Action::reset(
+                arb_side(u)?,
+                u.int_in_range(0..=SLOT_COUNT - 1)?,
+            )),
+            4 => Ok(Action::TakeNext(arb_side(u)?)),
+            5 => Ok(Action::confirm_taken(arb_side(u)?, u.int_in_range(0..=5)?)),
+            6 => Ok(Action::reject_taken(arb_side(u)?, u.int_in_range(0..=5)?)),
+            7 => Ok(Action::deliver_queued(arb_side(u)?, u.int_in_range(0..=5)?)),
+            8 => Ok(Action::duplicate_queued(
+                arb_side(u)?,
+                u.int_in_range(0..=5)?,
+            )),
+            9 => Ok(Action::drop_queued(arb_side(u)?, u.int_in_range(0..=5)?)),
+            10 => Ok(Action::Pump),
+            11 => Ok(Action::OnTimer(arb_side(u)?)),
+            12 => Ok(Action::OnTimerBoth),
+            _ => Ok(Action::AdvanceMs(u.int_in_range(0..=19)?)),
+        })?;
         let mut runner = Runner::connected();
-        runner.run(&actions)?;
-    }
+        runner.run(&actions);
+        Ok(())
+    });
 }

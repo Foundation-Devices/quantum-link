@@ -13,5 +13,5 @@ ql-codec = { workspace = true }
 ql-wire = { workspace = true }
 
 [dev-dependencies]
-proptest = "1.6"
+arbtest = "0.3"
 ql-wire = { workspace = true, features = ["software-crypto"] }

@@ -1,13 +1,13 @@
+mod arbtest;
 mod handshake;
-mod proptest;
 mod session;
 
 use std::time::Duration;
 
 use ql_common::QID;
 use ql_wire::{
-    self, generate_identity, test_identities, HandshakeId, PairingToken, QlCrypto, SessionKey,
-    SoftwareCrypto, TransportParams,
+    self, generate_identity, HandshakeId, PairingToken, QlCrypto, SessionKey, SoftwareCrypto,
+    TransportParams,
 };
 
 use crate::{
@@ -70,7 +70,8 @@ impl Harness {
         know_a: bool,
         know_b: bool,
     ) -> Self {
-        let (identity_a, identity_b) = test_identities(&SoftwareCrypto);
+        let identity_a = generate_identity(&SoftwareCrypto, "alice");
+        let identity_b = generate_identity(&SoftwareCrypto, "bob");
         let now = Duration::from_secs(1);
 
         let mut harness = Self {
@@ -213,7 +214,6 @@ impl Harness {
         fsm.connect_xx(
             time,
             PairingInvite {
-                version: PairingInvite::VERSION,
                 qid: remote_qid,
                 token,
             },
