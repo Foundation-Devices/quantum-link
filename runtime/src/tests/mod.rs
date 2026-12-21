@@ -15,8 +15,8 @@ use ql_codec::Decode;
 use ql_common::{StreamInfo, QID};
 use ql_fsm::{PeerStatus, SessionConfig};
 use ql_wire::{
-    generate_identity, test_identities, PairingToken, PeerBundle, QlIdentity, RecordHeader,
-    RecordType, SoftwareCrypto,
+    generate_identity, PairingToken, PeerBundle, QlCrypto, QlIdentity, RecordHeader, RecordType,
+    SoftwareCrypto,
 };
 use tokio::{task::LocalSet, time::Sleep};
 
@@ -32,6 +32,13 @@ mod handshake;
 mod rpc;
 mod session;
 mod stream;
+
+fn test_identities(crypto: &impl QlCrypto) -> (QlIdentity, QlIdentity) {
+    (
+        generate_identity(crypto, "alice"),
+        generate_identity(crypto, "bob"),
+    )
+}
 
 fn init_test_logger() {
     static INIT: Once = Once::new();

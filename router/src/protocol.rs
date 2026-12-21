@@ -80,14 +80,12 @@ pub enum PacketKind {
 }
 
 #[derive(ql_codec::Codec)]
-#[codec(frozen)]
 pub struct TransportResponse {
     pub header: RecordHeader,
     pub handshake: QlHandshakeRecord,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, ql_codec::Codec)]
-#[codec(frozen)]
 #[repr(u8)]
 pub enum AttachRecord {
     Initiate(Ik1) = 1,
@@ -96,14 +94,12 @@ pub enum AttachRecord {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, ql_codec::Codec)]
-#[codec(frozen)]
 pub struct AttachChallenge {
     pub handshake: Ik2,
     pub cookie: AttachCookie,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, ql_codec::Codec)]
-#[codec(frozen)]
 pub struct AttachConfirm {
     pub cookie: AttachCookie,
     pub tag: [u8; ENCRYPTED_MESSAGE_AUTH_SIZE],

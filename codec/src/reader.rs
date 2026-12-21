@@ -35,6 +35,11 @@ impl<B: ByteSlice> Reader<B> {
     }
 
     #[inline]
+    pub fn peek(&self) -> &[u8] {
+        &self.remaining
+    }
+
+    #[inline]
     pub fn take_n(&mut self, len: usize) -> Result<B, Error> {
         if len > self.remaining.len() {
             return Err(Error::UnexpectedEof);

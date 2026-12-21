@@ -1,5 +1,5 @@
 use crate::{
-    MlKemCiphertext, MlKemKeyPair, MlKemPrivateKey, MlKemPublicKey, SessionKey,
+    Error, KemCiphertext, KemKeyPair, KemPrivateKey, KemPublicKey, KemSuite, SessionKey,
     ENCRYPTED_MESSAGE_AUTH_SIZE,
 };
 
@@ -46,15 +46,19 @@ pub trait QlAead {
 }
 
 pub trait QlKem {
-    fn mlkem_generate_keypair(&self) -> MlKemKeyPair;
+    fn kem_generate_keypair(&self, suite: KemSuite) -> KemKeyPair;
 
-    fn mlkem_encapsulate(&self, public_key: &MlKemPublicKey) -> (MlKemCiphertext, SessionKey);
-
-    fn mlkem_decapsulate(
+    fn kem_encapsulate(
         &self,
-        private_key: &MlKemPrivateKey,
-        ciphertext: &MlKemCiphertext,
-    ) -> SessionKey;
+        public_key: &KemPublicKey,
+    ) -> Result<(KemCiphertext, SessionKey), Error>;
+
+    fn kem_decapsulate(
+        &self,
+        private_key: &KemPrivateKey,
+        public_key: &KemPublicKey,
+        ciphertext: &KemCiphertext,
+    ) -> Result<SessionKey, Error>;
 }
 
 pub trait QlCrypto: QlRandom + QlHash + QlAead + QlKem {}
