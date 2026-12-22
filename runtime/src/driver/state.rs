@@ -10,7 +10,7 @@ use ql_common::{ResetCode, StreamId};
 use ql_fsm::{
     PairingInvite, QlFsm, ReaderState, StreamIo, StreamMeta, StreamResetEvent, WriterState,
 };
-use ql_wire::SessionCloseCode;
+use ql_wire::{PairingToken, PeerBundle, SessionCloseCode};
 
 use crate::{log, QlStreamError, ResetOrigin};
 
@@ -18,11 +18,22 @@ pub struct DriverCore {
     pub fsm: QlFsm<DriverStreamIo>,
     pub waker: Option<Waker>,
     pub dirty: bool,
-    pub pending_connect: bool,
-    pub pending_start_pairing: Option<PairingInvite>,
-    pub pending_close: Option<SessionCloseCode>,
-    pub pending_unpair: bool,
+    pub control: PendingControl,
     pub closed: bool,
+}
+
+#[derive(Default)]
+pub struct PendingControl {
+    pub close_session: Option<SessionCloseCode>,
+    pub unpair: bool,
+    pub bind_peer: Option<PeerBundle>,
+    pub pairing: Option<Option<PairingToken>>,
+    pub action: Option<ConnectAction>,
+}
+
+pub enum ConnectAction {
+    Ik,
+    Xx(PairingInvite),
 }
 
 impl DriverCore {
@@ -31,10 +42,7 @@ impl DriverCore {
             fsm,
             waker: None,
             dirty: false,
-            pending_connect: false,
-            pending_start_pairing: None,
-            pending_close: None,
-            pending_unpair: false,
+            control: PendingControl::default(),
             closed: false,
         }
     }

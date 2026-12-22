@@ -11,7 +11,7 @@ use ql_common::{StreamInfo, QID};
 use ql_fsm::{Event, OutboundWrite, PeerStatus, WriteId};
 use ql_wire::{PeerBundle, SessionCloseCode};
 
-pub use self::state::{DriverCore, DriverStreamIo, HalfTerminal};
+pub use self::state::{ConnectAction, DriverCore, DriverStreamIo, HalfTerminal};
 use crate::{
     io, log,
     platform::{QlInbound, QlPlatform, QlTimer},
@@ -43,32 +43,51 @@ impl<P: QlPlatform> Runtime<P> {
             let (deadline, closed) = {
                 let mut core = shared.lock().unwrap();
 
-                if let Some(code) = core.pending_close.take() {
+                let control = std::mem::take(&mut core.control);
+                if let Some(code) = control.close_session {
                     log::info!("closing session: code={code:?}");
                     core.fsm.close_session(code, platform.crypto());
                     drain_fsm_events(&mut core, &shared, &mut events, &mut terminal_write);
                 }
-                if core.pending_unpair {
-                    core.pending_unpair = false;
+                if control.unpair {
                     log::info!("unpairing peer");
                     core.fsm.unpair(platform.crypto());
                     drain_fsm_events(&mut core, &shared, &mut events, &mut terminal_write);
                 }
-                if core.pending_connect {
-                    core.pending_connect = false;
-                    log::info!("starting IK connect");
-                    if core
-                        .fsm
-                        .connect_ik(platform.now(), platform.crypto())
-                        .is_err()
-                    {
-                        log::warn!("IK connect ignored: no bound peer");
+                if let Some(peer) = control.bind_peer {
+                    log::info!("binding peer");
+                    core.fsm.bind_peer(peer);
+                }
+                if let Some(pairing) = control.pairing {
+                    match pairing {
+                        Some(token) => {
+                            log::info!("arming inbound pairing");
+                            core.fsm.arm_pairing(token);
+                        }
+                        None => {
+                            log::info!("disarming inbound pairing");
+                            core.fsm.disarm_pairing();
+                        }
                     }
                 }
-                if let Some(invite) = core.pending_start_pairing.take() {
-                    log::info!("starting XX pairing");
-                    core.fsm
-                        .connect_xx(platform.now(), invite, platform.crypto());
+                if let Some(action) = control.action {
+                    match action {
+                        ConnectAction::Ik => {
+                            log::info!("starting IK connect");
+                            if core
+                                .fsm
+                                .connect_ik(platform.now(), platform.crypto())
+                                .is_err()
+                            {
+                                log::warn!("IK connect ignored: no bound peer");
+                            }
+                        }
+                        ConnectAction::Xx(invite) => {
+                            log::info!("starting XX pairing");
+                            core.fsm
+                                .connect_xx(platform.now(), invite, platform.crypto());
+                        }
+                    }
                 }
 
                 drain_fsm_events(&mut core, &shared, &mut events, &mut terminal_write);

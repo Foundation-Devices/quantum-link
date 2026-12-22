@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 use ql_fsm::{OpenStreamError, PairingInvite, StreamOptions};
 use ql_wire::{PairingToken, PeerBundle, SessionCloseCode};
 
-use crate::driver::DriverCore;
+use crate::driver::{ConnectAction, DriverCore};
 use crate::io;
 pub use crate::io::{StreamReader, StreamWriter, StreamWriterFinish};
 use crate::log;
@@ -23,55 +23,54 @@ impl RuntimeHandle {
     /// binds the remote peer
     pub fn bind_peer(&self, peer: PeerBundle) {
         self.with_core(|core| {
-            log::info!("binding peer");
-            core.fsm.bind_peer(peer);
+            core.control.bind_peer = Some(peer);
+            core.control.action = None;
         });
     }
 
     /// starts an IK handshake with the bound peer
     pub fn connect(&self) {
         self.with_core(|core| {
-            core.pending_connect = true;
+            core.control.action = Some(ConnectAction::Ik);
         });
     }
 
     /// arms acceptance of inbound xx pairings for a single token
     pub fn arm_pairing(&self, token: PairingToken) {
         self.with_core(|core| {
-            log::info!("arming inbound pairing");
-            core.fsm.arm_pairing(token);
+            core.control.pairing = Some(Some(token));
         });
     }
 
     /// disarms inbound xx pairing
     pub fn disarm_pairing(&self) {
         self.with_core(|core| {
-            log::info!("disarming inbound pairing");
-            core.fsm.disarm_pairing();
+            core.control.pairing = Some(None);
         });
     }
 
     /// starts an outbound xx handshake using an out-of-band pairing invite
     pub fn start_pairing(&self, invite: PairingInvite) {
         self.with_core(|core| {
-            core.pending_start_pairing = Some(invite);
+            core.control.action = Some(ConnectAction::Xx(invite));
         });
     }
 
     /// closes the current encrypted session
     pub fn close_session(&self, code: SessionCloseCode) {
         self.with_core(|core| {
-            core.pending_connect = false;
-            core.pending_close = Some(code);
+            core.control.close_session = Some(code);
+            core.control.action = None;
         });
     }
 
     /// forgets the currently bound peer and initiates session unpairing if connected
     pub fn unpair(&self) {
         self.with_core(|core| {
-            core.pending_connect = false;
-            core.pending_start_pairing = None;
-            core.pending_unpair = true;
+            core.control.unpair = true;
+            core.control.bind_peer = None;
+            core.control.pairing = None;
+            core.control.action = None;
         });
     }
 
