@@ -25,7 +25,7 @@ impl RpcHandle {
     where
         M: notification::Notification,
     {
-        let stream = self.open_rpc_stream::<M>(options).await?;
+        let stream = self.open_rpc_stream::<M>(options)?;
         notification::send::<M, _>(stream, event)
             .await
             .map_err(ql_rpc::RpcError::Transport)
@@ -39,7 +39,7 @@ impl RpcHandle {
     where
         M: request::Request,
     {
-        let stream = self.open_rpc_stream::<M>(options).await?;
+        let stream = self.open_rpc_stream::<M>(options)?;
         request::call::<M, _>(stream, request, self.rpc_options).await
     }
 
@@ -51,7 +51,7 @@ impl RpcHandle {
     where
         M: subscription::Subscription,
     {
-        let stream = self.open_rpc_stream::<M>(options).await?;
+        let stream = self.open_rpc_stream::<M>(options)?;
         subscription::start::<M, _>(stream, request, self.rpc_options).await
     }
 
@@ -63,7 +63,7 @@ impl RpcHandle {
     where
         M: download::Download,
     {
-        let stream = self.open_rpc_stream::<M>(options).await?;
+        let stream = self.open_rpc_stream::<M>(options)?;
         download::start::<M, _>(stream, request, self.rpc_options).await
     }
 
@@ -75,7 +75,7 @@ impl RpcHandle {
     where
         M: progress::Progress,
     {
-        let stream = self.open_rpc_stream::<M>(options).await?;
+        let stream = self.open_rpc_stream::<M>(options)?;
         progress::start::<M, _>(stream, request, self.rpc_options).await
     }
 
@@ -87,20 +87,20 @@ impl RpcHandle {
     where
         M: upload::Upload,
     {
-        let stream = self.open_rpc_stream::<M>(options).await?;
+        let stream = self.open_rpc_stream::<M>(options)?;
         upload::start::<M, _>(stream, request, self.rpc_options)
             .await
             .map_err(ql_rpc::RpcError::Transport)
     }
 
-    pub async fn duplex<M>(
+    pub fn duplex<M>(
         &self,
         options: StreamOptions,
     ) -> RpcResult<duplex::DuplexCall<M, StreamWriter, StreamReader>>
     where
         M: duplex::Duplex,
     {
-        let stream = self.open_rpc_stream::<M>(options).await?;
+        let stream = self.open_rpc_stream::<M>(options)?;
         Ok(duplex::start::<M, _>(stream, self.rpc_options))
     }
 }
@@ -113,7 +113,7 @@ impl RpcHandle {
         }
     }
 
-    async fn open_rpc_stream<R>(&self, options: StreamOptions) -> RpcResult<QlStream>
+    fn open_rpc_stream<R>(&self, options: StreamOptions) -> RpcResult<QlStream>
     where
         R: Route,
         R::Key: RpcRouteKey,
@@ -123,7 +123,6 @@ impl RpcHandle {
         key.encode(&mut header);
         self.inner
             .open_stream(header.into_boxed_slice(), options)
-            .await
             .map_err(QlStreamError::from)
             .map_err(ql_rpc::RpcError::Transport)
     }

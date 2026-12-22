@@ -77,12 +77,11 @@ impl RuntimeHandle {
     /// opens a new stream on the active encrypted session
     ///
     /// the header must leave room in the record budget for framing and one payload byte
-    pub async fn open_stream(
+    pub fn open_stream(
         &self,
         header: Box<[u8]>,
         options: StreamOptions,
     ) -> Result<QlStream, OpenStreamError> {
-        let shared = self.inner.shared.clone();
         let mut core = self.inner.shared.lock().unwrap();
         log::info!("open stream requested");
         match core.fsm.open_stream(header, options) {
@@ -90,7 +89,8 @@ impl RuntimeHandle {
                 let (metadata, stream_io) = stream.split_mut();
                 let stream_id = stream_io.stream_id();
                 log::info!("open stream allocated: stream_id={stream_id}");
-                let (reader, writer, terminal) = io::new_stream(stream_id, shared);
+                let (reader, writer, terminal) =
+                    io::new_stream(stream_id, self.inner.shared.clone());
                 metadata.initialize(terminal, stream_io);
                 core.wake_driver();
                 Ok(QlStream { writer, reader })

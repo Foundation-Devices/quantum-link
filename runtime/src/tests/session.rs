@@ -38,7 +38,6 @@ async fn runtime_shutdown_sends_pending_close_before_exit() {
 
         let mut stream = handle_a
             .open_stream(test_open_stream_params(), StreamOptions::default())
-            .await
             .unwrap();
         stream
             .writer
@@ -87,7 +86,6 @@ async fn close_session_aborts_active_streams_and_allows_reconnect() {
             .side(Side::A)
             .handle
             .open_stream(test_open_stream_params(), StreamOptions::default())
-            .await
             .unwrap();
         stream
             .writer
@@ -152,7 +150,6 @@ async fn unpair_aborts_active_streams_and_prevents_reconnect() {
             .side(Side::A)
             .handle
             .open_stream(test_open_stream_params(), StreamOptions::default())
-            .await
             .unwrap();
         stream
             .writer
@@ -177,15 +174,13 @@ async fn unpair_aborts_active_streams_and_prevents_reconnect() {
         assert!(matches!(
             pair.side(Side::A)
                 .handle
-                .open_stream(test_open_stream_params(), StreamOptions::default())
-                .await,
+                .open_stream(test_open_stream_params(), StreamOptions::default()),
             Err(OpenStreamError::NoSession)
         ));
         assert!(matches!(
             pair.side(Side::B)
                 .handle
-                .open_stream(test_open_stream_params(), StreamOptions::default())
-                .await,
+                .open_stream(test_open_stream_params(), StreamOptions::default()),
             Err(OpenStreamError::NoSession)
         ));
 
@@ -255,7 +250,6 @@ async fn session_timeout_disconnects_and_fails_pending_open() {
 
         let mut pending = handle_a
             .open_stream(test_open_stream_params(), StreamOptions::default())
-            .await
             .unwrap();
         let err = pending.writer.finish().await.unwrap_err();
         assert!(matches!(err, QlStreamError::NoSession));

@@ -31,7 +31,6 @@ async fn open_stream_duplex_happy_path() {
             .side(Side::A)
             .handle
             .open_stream(test_open_stream_params(), StreamOptions::default())
-            .await
             .unwrap();
         stream
             .writer
@@ -79,7 +78,6 @@ async fn large_stream_payload_round_trips() {
             .side(Side::A)
             .handle
             .open_stream(test_open_stream_params(), StreamOptions::default())
-            .await
             .unwrap();
         stream
             .writer
@@ -119,7 +117,6 @@ async fn dropping_responder_closes_initiator_response() {
             .side(Side::A)
             .handle
             .open_stream(test_open_stream_params(), StreamOptions::default())
-            .await
             .unwrap();
         match stream.writer.finish().await {
             Ok(()) => {}
@@ -174,7 +171,6 @@ async fn dropping_inbound_reader_cancels_remote_writer() {
             .side(Side::A)
             .handle
             .open_stream(test_open_stream_params(), StreamOptions::default())
-            .await
             .unwrap();
         stream.writer.finish().await.unwrap();
         assert_eq!(
@@ -210,7 +206,6 @@ async fn closing_initiator_reader_preserves_initiator_writer() {
             .side(Side::A)
             .handle
             .open_stream(test_open_stream_params(), StreamOptions::default())
-            .await
             .unwrap();
         let mut writer = stream.writer;
         stream.reader.reset(ResetCode::CANCELLED);
@@ -243,7 +238,6 @@ async fn reset_writer_rejects_later_writes_and_finish() {
             .side(Side::A)
             .handle
             .open_stream(test_open_stream_params(), StreamOptions::default())
-            .await
             .unwrap();
         stream.writer.reset(ResetCode::CANCELLED);
 
@@ -311,7 +305,6 @@ async fn max_concurrent_message_writes_is_respected() {
             tasks.push(tokio::task::spawn_local(async move {
                 let mut stream = handle
                     .open_stream(test_open_stream_params(), StreamOptions::default())
-                    .await
                     .unwrap();
                 stream.writer.write(Bytes::from(vec![i; 8])).await.unwrap();
                 stream.writer.finish().await.unwrap();
@@ -391,7 +384,6 @@ async fn stream_round_trip_survives_encrypted_packet_drops() {
 
         let mut stream = handle_a
             .open_stream(test_open_stream_params(), StreamOptions::default())
-            .await
             .unwrap();
         stream
             .writer
@@ -497,7 +489,6 @@ async fn multi_megabyte_stream_survives_asymmetric_loss_and_delay() {
         let writer = tokio::task::spawn_local(async move {
             let mut stream = handle_a
                 .open_stream(test_open_stream_params(), StreamOptions::default())
-                .await
                 .unwrap();
             for (index, chunk) in payload.chunks(chunk_len).enumerate() {
                 if index + 1 >= 40 {
@@ -607,7 +598,6 @@ async fn reproducer_writer_stalls_after_reverse_path_impairment() {
                 .side(Side::A)
                 .handle
                 .open_stream(test_open_stream_params(), StreamOptions::default())
-                .await
                 .unwrap();
             for chunk in payload.chunks(chunk_len) {
                 stream
@@ -655,7 +645,6 @@ async fn responder_drains_multiple_local_chunks_per_writable_wake() {
             .side(Side::A)
             .handle
             .open_stream(test_open_stream_params(), StreamOptions::default())
-            .await
             .unwrap();
         stream
             .writer
