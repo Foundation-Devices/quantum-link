@@ -324,6 +324,12 @@ impl<M: StreamMeta> QlFsm<M> {
         fsm::close_session(self, code, crypto);
     }
 
+    /// drops the current handshake and encrypted session without emitting frames
+    pub fn abort_session(&mut self) {
+        self.state.handshake = None;
+        self.state.link = state::LinkState::Idle;
+    }
+
     /// forgets the bound peer locally
     pub fn unpair(&mut self, crypto: &impl QlCrypto) {
         fsm::unpair(self, crypto);

@@ -11,7 +11,7 @@ use ql_common::{StreamInfo, QID};
 use ql_fsm::{Event, OutboundWrite, PeerStatus, WriteId};
 use ql_wire::{PeerBundle, SessionCloseCode};
 
-pub use self::state::{ConnectAction, DriverCore, DriverStreamIo, HalfTerminal};
+pub use self::state::{ConnectAction, DriverCore, DriverStreamIo, StreamTerminal};
 use crate::{
     io, log,
     platform::{QlInbound, QlPlatform, QlTimer},
@@ -27,6 +27,7 @@ impl<P: QlPlatform> Runtime<P> {
             shared,
         } = self;
 
+        let _guard = RunGuard(shared.clone());
         let max_writes = config.max_concurrent_message_writes.max(1);
         let mut terminal_write: Option<OutboundWrite> = None;
         let mut in_flight: Vec<InFlightWrite<P::WriteMessageFut<'_>>> = Vec::new();
@@ -42,31 +43,32 @@ impl<P: QlPlatform> Runtime<P> {
         loop {
             let (deadline, closed) = {
                 let mut core = shared.lock().unwrap();
-
                 let control = std::mem::take(&mut core.control);
+                let fsm = &mut core.fsm;
+
                 if let Some(code) = control.close_session {
                     log::info!("closing session: code={code:?}");
-                    core.fsm.close_session(code, platform.crypto());
-                    drain_fsm_events(&mut core, &shared, &mut events, &mut terminal_write);
+                    fsm.close_session(code, platform.crypto());
+                    drain_fsm_events(fsm, &shared, &mut events, &mut terminal_write);
                 }
                 if control.unpair {
                     log::info!("unpairing peer");
-                    core.fsm.unpair(platform.crypto());
-                    drain_fsm_events(&mut core, &shared, &mut events, &mut terminal_write);
+                    fsm.unpair(platform.crypto());
+                    drain_fsm_events(fsm, &shared, &mut events, &mut terminal_write);
                 }
                 if let Some(peer) = control.bind_peer {
                     log::info!("binding peer");
-                    core.fsm.bind_peer(peer);
+                    fsm.bind_peer(peer);
                 }
                 if let Some(pairing) = control.pairing {
                     match pairing {
                         Some(token) => {
                             log::info!("arming inbound pairing");
-                            core.fsm.arm_pairing(token);
+                            fsm.arm_pairing(token);
                         }
                         None => {
                             log::info!("disarming inbound pairing");
-                            core.fsm.disarm_pairing();
+                            fsm.disarm_pairing();
                         }
                     }
                 }
@@ -74,40 +76,33 @@ impl<P: QlPlatform> Runtime<P> {
                     match action {
                         ConnectAction::Ik => {
                             log::info!("starting IK connect");
-                            if core
-                                .fsm
-                                .connect_ik(platform.now(), platform.crypto())
-                                .is_err()
-                            {
+                            if fsm.connect_ik(platform.now(), platform.crypto()).is_err() {
                                 log::warn!("IK connect ignored: no bound peer");
                             }
                         }
                         ConnectAction::Xx(invite) => {
                             log::info!("starting XX pairing");
-                            core.fsm
-                                .connect_xx(platform.now(), invite, platform.crypto());
+                            fsm.connect_xx(platform.now(), invite, platform.crypto());
                         }
                     }
                 }
 
-                drain_fsm_events(&mut core, &shared, &mut events, &mut terminal_write);
+                drain_fsm_events(fsm, &shared, &mut events, &mut terminal_write);
 
                 let slots = max_writes.saturating_sub(in_flight.len());
                 for _ in 0..slots {
                     if let Some(write) = terminal_write.take() {
                         pending_writes.push((write, true));
-                    } else if let Some(write) = core
-                        .fsm
-                        .take_next_write(platform.now(), platform.crypto())
-                    {
+                    } else if let Some(write) = fsm.take_next_write(platform.now(), platform.crypto()) {
                         pending_writes.push((write, false));
                     } else {
                         break;
                     }
                 }
 
+                let deadline = fsm.next_deadline();
                 core.dirty = false;
-                (core.fsm.next_deadline(), core.closed)
+                (deadline, core.closed)
             };
 
             deliver_events(&platform, &mut events);
@@ -138,9 +133,9 @@ impl<P: QlPlatform> Runtime<P> {
 
                 {
                     let mut core = shared.lock().unwrap();
-                    core.fsm
-                        .close_session(SessionCloseCode::CANCELLED, platform.crypto());
-                    drain_fsm_events(&mut core, &shared, &mut events, &mut terminal_write);
+                    let fsm = &mut core.fsm;
+                    fsm.close_session(SessionCloseCode::CANCELLED, platform.crypto());
+                    drain_fsm_events(fsm, &shared, &mut events, &mut terminal_write);
                 }
                 deliver_events(&platform, &mut events);
 
@@ -201,6 +196,17 @@ impl<P: QlPlatform> Runtime<P> {
             }
         }
         log::info!("runtime stopped");
+    }
+}
+
+struct RunGuard(Arc<Mutex<DriverCore>>);
+
+impl Drop for RunGuard {
+    fn drop(&mut self) {
+        if let Ok(mut core) = self.0.lock() {
+            core.fsm.abort_session();
+            core.waker = None;
+        }
     }
 }
 
@@ -274,38 +280,37 @@ where
 }
 
 fn drain_fsm_events(
-    core: &mut DriverCore,
+    fsm: &mut ql_fsm::QlFsm<DriverStreamIo>,
     shared: &Arc<Mutex<DriverCore>>,
     events: &mut Vec<DrainedEvent>,
     terminal_write: &mut Option<OutboundWrite>,
 ) {
-    while let Some(event) = core.fsm.poll_event() {
+    while let Some(event) = fsm.poll_event() {
         log::trace!("polled FSM event: event={event:?}");
         match event {
             Event::NewPeer => {
                 log::info!("new ql peer");
-                if let Some(peer) = core.fsm.peer().cloned() {
+                if let Some(peer) = fsm.peer().cloned() {
                     events.push(DrainedEvent::NewPeer(peer));
                 }
             }
             Event::PeerStatusChanged(status) => {
-                let peer = core.fsm.peer().map(|peer| peer.qid);
+                let peer = fsm.peer().map(|peer| peer.qid);
                 log::info!("peer status changed: peer={peer:?} status={status:?}");
                 events.push(DrainedEvent::PeerStatusChanged(peer, status));
             }
             Event::Opened(stream_id) => {
                 log::info!("inbound stream opened: stream_id={stream_id}");
-                let Some(qid) = core.fsm.peer().map(|peer| peer.qid) else {
+                let Some(qid) = fsm.peer().map(|peer| peer.qid) else {
                     continue;
                 };
-                let Ok(mut stream) = core.fsm.stream(stream_id) else {
+                let Ok(mut stream) = fsm.stream(stream_id) else {
                     continue;
                 };
                 let (metadata, stream_io) = stream.split_mut();
                 let header = Box::<[u8]>::from(stream_io.header());
-                let (reader, writer, reader_terminal, writer_terminal) =
-                    io::new_stream(stream_id, shared.clone());
-                metadata.initialize(reader_terminal, writer_terminal, stream_io);
+                let (reader, writer, terminal) = io::new_stream(stream_id, shared.clone());
+                metadata.initialize(terminal, stream_io);
                 events.push(DrainedEvent::Opened(
                     StreamInfo {
                         qid,

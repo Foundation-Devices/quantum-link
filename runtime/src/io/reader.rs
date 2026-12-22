@@ -9,14 +9,14 @@ use ql_common::{ResetCode, StreamId};
 use ql_fsm::{ReaderState, StreamResetTarget};
 
 use crate::{
-    driver::{DriverCore, HalfTerminal},
+    driver::{DriverCore, StreamTerminal},
     log, QlStreamError, ResetOrigin,
 };
 
 pub struct StreamReader {
     stream_id: StreamId,
     shared: Arc<Mutex<DriverCore>>,
-    terminal: Arc<HalfTerminal>,
+    terminal: Arc<StreamTerminal>,
     delivered: bool,
 }
 
@@ -33,7 +33,7 @@ impl StreamReader {
     pub(crate) fn new(
         stream_id: StreamId,
         shared: Arc<Mutex<DriverCore>>,
-        terminal: Arc<HalfTerminal>,
+        terminal: Arc<StreamTerminal>,
     ) -> Self {
         Self {
             stream_id,
@@ -85,7 +85,7 @@ impl StreamReader {
                                 );
                                 reader.commit_read(chunk.len()).unwrap();
                                 if reader.readable_bytes() == 0 {
-                                    self.terminal.set_finished();
+                                    let _ = self.terminal.reader.set(Ok(()));
                                 }
                                 wake_driver = true;
                                 Poll::Ready(Ok(chunk))
@@ -94,7 +94,7 @@ impl StreamReader {
                                     "byte reader delivered clean eof: stream_id={}",
                                     self.stream_id
                                 );
-                                self.terminal.set_finished();
+                                let _ = self.terminal.reader.set(Ok(()));
                                 self.delivered = true;
                                 Poll::Ready(Ok(Bytes::new()))
                             }
@@ -104,27 +104,29 @@ impl StreamReader {
                                 "byte reader delivered clean eof: stream_id={}",
                                 self.stream_id
                             );
-                            self.terminal.set_finished();
+                            let _ = self.terminal.reader.set(Ok(()));
                             self.delivered = true;
                             Poll::Ready(Ok(Bytes::new()))
                         }
                         ReaderState::Reset(code) => {
-                            let error = QlStreamError::StreamReset {
-                                code,
-                                origin: ResetOrigin::Peer,
-                            };
+                            let result = self.terminal.reader.get().cloned().unwrap_or(Err(
+                                QlStreamError::StreamReset {
+                                    code,
+                                    origin: ResetOrigin::Peer,
+                                },
+                            ));
                             log::debug!(
-                                "byte reader delivered terminal error: stream_id={} error={error:?}",
+                                "byte reader delivered terminal error: stream_id={} result={result:?}",
                                 self.stream_id
                             );
                             self.delivered = true;
-                            Poll::Ready(Err(error))
+                            Poll::Ready(result.map(|()| Bytes::new()))
                         }
                     }
                 }
                 Err(_) => {
                     self.delivered = true;
-                    let result = match self.terminal.load() {
+                    let result = match self.terminal.reader.get().cloned() {
                         Some(Ok(())) => Ok(Bytes::new()),
                         Some(Err(err)) => Err(err),
                         None => Err(QlStreamError::NoSession),
@@ -160,9 +162,14 @@ impl StreamReader {
             code
         );
         self.delivered = true;
-        self.terminal.set_reset(code, ResetOrigin::Local);
+        let _ = self.terminal.reader.set(Err(QlStreamError::StreamReset {
+            code,
+            origin: ResetOrigin::Local,
+        }));
         let driver_waker = {
-            let mut core = self.shared.lock().unwrap();
+            let Ok(mut core) = self.shared.lock() else {
+                return;
+            };
             if let Ok(mut stream) = core.fsm.stream(self.stream_id) {
                 stream.reset(StreamResetTarget::Reader, code);
             }

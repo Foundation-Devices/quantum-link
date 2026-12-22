@@ -91,9 +91,8 @@ impl RuntimeHandle {
                     let (metadata, stream_io) = stream.split_mut();
                     let stream_id = stream_io.stream_id();
                     log::info!("open stream allocated: stream_id={stream_id}");
-                    let (reader, writer, reader_terminal, writer_terminal) =
-                        io::new_stream(stream_id, shared);
-                    metadata.initialize(reader_terminal, writer_terminal, stream_io);
+                    let (reader, writer, terminal) = io::new_stream(stream_id, shared);
+                    metadata.initialize(terminal, stream_io);
                     (Ok(QlStream { writer, reader }), core.wake_driver())
                 }
                 Err(error) => {
@@ -141,7 +140,9 @@ struct Inner {
 impl Drop for Inner {
     fn drop(&mut self) {
         let waker = {
-            let mut core = self.shared.lock().unwrap();
+            let Ok(mut core) = self.shared.lock() else {
+                return;
+            };
             core.closed = true;
             core.wake_driver()
         };

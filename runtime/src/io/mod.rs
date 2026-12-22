@@ -9,23 +9,16 @@ pub use self::{
     reader::StreamReader,
     writer::{StreamWriter, StreamWriterFinish},
 };
-use crate::driver::{DriverCore, HalfTerminal};
+use crate::driver::{DriverCore, StreamTerminal};
 
 pub fn new_stream(
     stream_id: StreamId,
     shared: Arc<Mutex<DriverCore>>,
-) -> (
-    StreamReader,
-    StreamWriter,
-    Arc<HalfTerminal>,
-    Arc<HalfTerminal>,
-) {
-    let reader_terminal = Arc::new(HalfTerminal::new());
-    let writer_terminal = Arc::new(HalfTerminal::new());
+) -> (StreamReader, StreamWriter, Arc<StreamTerminal>) {
+    let terminal = Arc::new(StreamTerminal::default());
     (
-        StreamReader::new(stream_id, shared.clone(), reader_terminal.clone()),
-        StreamWriter::new(stream_id, shared, writer_terminal.clone()),
-        reader_terminal,
-        writer_terminal,
+        StreamReader::new(stream_id, shared.clone(), terminal.clone()),
+        StreamWriter::new(stream_id, shared, terminal.clone()),
+        terminal,
     )
 }

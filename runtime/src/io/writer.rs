@@ -10,16 +10,15 @@ use ql_common::{ResetCode, StreamId};
 use ql_fsm::{StreamResetTarget, WriterState};
 
 use crate::{
-    driver::{DriverCore, HalfTerminal},
+    driver::{DriverCore, StreamTerminal},
     log, QlStreamError, ResetOrigin,
 };
 
 pub struct StreamWriter {
     stream_id: StreamId,
     shared: Arc<Mutex<DriverCore>>,
-    terminal: Arc<HalfTerminal>,
+    terminal: Arc<StreamTerminal>,
     open: bool,
-    local_error: Option<QlStreamError>,
 }
 
 pub struct StreamWriterFinish {
@@ -39,14 +38,13 @@ impl StreamWriter {
     pub(crate) fn new(
         stream_id: StreamId,
         shared: Arc<Mutex<DriverCore>>,
-        terminal: Arc<HalfTerminal>,
+        terminal: Arc<StreamTerminal>,
     ) -> Self {
         Self {
             stream_id,
             shared,
             terminal,
             open: true,
-            local_error: None,
         }
     }
 
@@ -91,21 +89,29 @@ impl StreamWriter {
                         }
                         WriterState::Finished => {
                             self.open = false;
-                            self.terminal.set_finished();
-                            Poll::Ready(Ok(()))
+                            meta.writer_waker = Some(cx.waker().clone());
+                            Poll::Pending
                         }
                         WriterState::Reset(code) => {
                             self.open = false;
-                            Poll::Ready(Err(QlStreamError::StreamReset {
-                                code,
-                                origin: ResetOrigin::Peer,
-                            }))
+                            let result = self.terminal.writer.get().cloned().unwrap_or(Err(
+                                QlStreamError::StreamReset {
+                                    code,
+                                    origin: ResetOrigin::Peer,
+                                },
+                            ));
+                            Poll::Ready(result)
                         }
                     }
                 }
                 Err(_) => {
                     self.open = false;
-                    let result = self.terminal.load().unwrap_or(Err(QlStreamError::NoSession));
+                    let result = self
+                        .terminal
+                        .writer
+                        .get()
+                        .cloned()
+                        .unwrap_or(Err(QlStreamError::NoSession));
                     Poll::Ready(result)
                 }
             };
@@ -153,18 +159,19 @@ impl StreamWriter {
             return;
         }
         self.open = false;
-        self.local_error = Some(QlStreamError::StreamReset {
-            code,
-            origin: ResetOrigin::Local,
-        });
         log::debug!(
             "byte writer reset: stream_id={:?} code={:?}",
             self.stream_id,
             code
         );
-        self.terminal.set_reset(code, ResetOrigin::Local);
+        let _ = self.terminal.writer.set(Err(QlStreamError::StreamReset {
+            code,
+            origin: ResetOrigin::Local,
+        }));
         let driver_waker = {
-            let mut core = self.shared.lock().unwrap();
+            let Ok(mut core) = self.shared.lock() else {
+                return;
+            };
             if let Ok(mut stream) = core.fsm.stream(self.stream_id) {
                 stream.reset(StreamResetTarget::Writer, code);
             }
@@ -176,15 +183,12 @@ impl StreamWriter {
     }
 
     fn poll_terminal(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), QlStreamError>> {
-        if let Some(error) = &self.local_error {
-            return Poll::Ready(Err(error.clone()));
-        }
-        if let Some(result) = self.terminal.load() {
+        if let Some(result) = self.terminal.writer.get().cloned() {
             return Poll::Ready(result);
         }
 
         let mut core = self.shared.lock().unwrap();
-        if let Some(result) = self.terminal.load() {
+        if let Some(result) = self.terminal.writer.get().cloned() {
             return Poll::Ready(result);
         }
 
@@ -196,13 +200,24 @@ impl StreamWriter {
                         meta.writer_waker = Some(cx.waker().clone());
                         Poll::Pending
                     }
-                    WriterState::Reset(code) => Poll::Ready(Err(QlStreamError::StreamReset {
-                        code,
-                        origin: ResetOrigin::Peer,
-                    })),
+                    WriterState::Reset(code) => {
+                        let result = self.terminal.writer.get().cloned().unwrap_or(Err(
+                            QlStreamError::StreamReset {
+                                code,
+                                origin: ResetOrigin::Peer,
+                            },
+                        ));
+                        Poll::Ready(result)
+                    }
                 }
             }
-            Err(_) => Poll::Ready(self.terminal.load().unwrap_or(Err(QlStreamError::NoSession))),
+            Err(_) => Poll::Ready(
+                self.terminal
+                    .writer
+                    .get()
+                    .cloned()
+                    .unwrap_or(Err(QlStreamError::NoSession)),
+            ),
         }
     }
 }
