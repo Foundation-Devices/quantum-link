@@ -83,29 +83,23 @@ impl RuntimeHandle {
         options: StreamOptions,
     ) -> Result<QlStream, OpenStreamError> {
         let shared = self.inner.shared.clone();
-        let (result, driver_waker) = {
-            let mut core = self.inner.shared.lock().unwrap();
-            log::info!("open stream requested");
-            match core.fsm.open_stream(header, options) {
-                Ok(mut stream) => {
-                    let (metadata, stream_io) = stream.split_mut();
-                    let stream_id = stream_io.stream_id();
-                    log::info!("open stream allocated: stream_id={stream_id}");
-                    let (reader, writer, terminal) = io::new_stream(stream_id, shared);
-                    metadata.initialize(terminal, stream_io);
-                    (Ok(QlStream { writer, reader }), core.wake_driver())
-                }
-                Err(error) => {
-                    log::warn!("open stream failed");
-                    (Err(error), None)
-                }
+        let mut core = self.inner.shared.lock().unwrap();
+        log::info!("open stream requested");
+        match core.fsm.open_stream(header, options) {
+            Ok(mut stream) => {
+                let (metadata, stream_io) = stream.split_mut();
+                let stream_id = stream_io.stream_id();
+                log::info!("open stream allocated: stream_id={stream_id}");
+                let (reader, writer, terminal) = io::new_stream(stream_id, shared);
+                metadata.initialize(terminal, stream_io);
+                core.wake_driver();
+                Ok(QlStream { writer, reader })
             }
-        };
-
-        if let Some(waker) = driver_waker {
-            waker.wake();
+            Err(error) => {
+                log::warn!("open stream failed");
+                Err(error)
+            }
         }
-        result
     }
 
     #[cfg(feature = "rpc")]
@@ -122,14 +116,9 @@ impl RuntimeHandle {
     }
 
     fn with_core(&self, f: impl FnOnce(&mut DriverCore)) {
-        let waker = {
-            let mut core = self.inner.shared.lock().unwrap();
-            f(&mut core);
-            core.wake_driver()
-        };
-        if let Some(waker) = waker {
-            waker.wake();
-        }
+        let mut core = self.inner.shared.lock().unwrap();
+        f(&mut core);
+        core.wake_driver();
     }
 }
 
@@ -139,15 +128,9 @@ struct Inner {
 
 impl Drop for Inner {
     fn drop(&mut self) {
-        let waker = {
-            let Ok(mut core) = self.shared.lock() else {
-                return;
-            };
+        if let Ok(mut core) = self.shared.lock() {
             core.closed = true;
-            core.wake_driver()
-        };
-        if let Some(waker) = waker {
-            waker.wake();
+            core.wake_driver();
         }
     }
 }

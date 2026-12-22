@@ -61,70 +61,58 @@ impl StreamWriter {
             return Poll::Ready(Ok(()));
         }
 
-        let (poll, driver_waker) = {
-            let mut core = self.shared.lock().unwrap();
-            let mut wake_driver = false;
-            let poll = match core.fsm.stream(self.stream_id) {
-                Ok(mut stream) => {
-                    let (meta, mut io) = stream.split_mut();
-                    match io.writer() {
-                        WriterState::Open(mut writer) => {
-                            let wrote = if writer.capacity() > 0 {
-                                writer.write(bytes)
-                            } else {
-                                0
-                            };
-                            if bytes.is_empty() {
-                                log::trace!(
-                                    "byte writer accepted chunk: stream_id={}",
-                                    self.stream_id
-                                );
-                                wake_driver = true;
-                                Poll::Ready(Ok(()))
-                            } else {
-                                meta.writer_waker = Some(cx.waker().clone());
-                                wake_driver = wrote > 0;
-                                Poll::Pending
-                            }
-                        }
-                        WriterState::Finished => {
-                            self.open = false;
+        let mut core = self.shared.lock().unwrap();
+        let mut wake_driver = false;
+        let poll = match core.fsm.stream(self.stream_id) {
+            Ok(mut stream) => {
+                let (meta, mut io) = stream.split_mut();
+                match io.writer() {
+                    WriterState::Open(mut writer) => {
+                        let wrote = if writer.capacity() > 0 {
+                            writer.write(bytes)
+                        } else {
+                            0
+                        };
+                        if bytes.is_empty() {
+                            log::trace!("byte writer accepted chunk: stream_id={}", self.stream_id);
+                            wake_driver = true;
+                            Poll::Ready(Ok(()))
+                        } else {
                             meta.writer_waker = Some(cx.waker().clone());
+                            wake_driver = wrote > 0;
                             Poll::Pending
                         }
-                        WriterState::Reset(code) => {
-                            self.open = false;
-                            let result = self.terminal.writer.get().cloned().unwrap_or(Err(
-                                QlStreamError::StreamReset {
-                                    code,
-                                    origin: ResetOrigin::Peer,
-                                },
-                            ));
-                            Poll::Ready(result)
-                        }
+                    }
+                    WriterState::Finished => {
+                        self.open = false;
+                        meta.writer_waker = Some(cx.waker().clone());
+                        Poll::Pending
+                    }
+                    WriterState::Reset(code) => {
+                        self.open = false;
+                        let result = self.terminal.writer.get().cloned().unwrap_or(Err(
+                            QlStreamError::StreamReset {
+                                code,
+                                origin: ResetOrigin::Peer,
+                            },
+                        ));
+                        Poll::Ready(result)
                     }
                 }
-                Err(_) => {
-                    self.open = false;
-                    let result = self
-                        .terminal
-                        .writer
-                        .get()
-                        .cloned()
-                        .unwrap_or(Err(QlStreamError::NoSession));
-                    Poll::Ready(result)
-                }
-            };
-            let driver_waker = if wake_driver {
-                core.wake_driver()
-            } else {
-                None
-            };
-            (poll, driver_waker)
+            }
+            Err(_) => {
+                self.open = false;
+                let result = self
+                    .terminal
+                    .writer
+                    .get()
+                    .cloned()
+                    .unwrap_or(Err(QlStreamError::NoSession));
+                Poll::Ready(result)
+            }
         };
-
-        if let Some(waker) = driver_waker {
-            waker.wake();
+        if wake_driver {
+            core.wake_driver();
         }
         poll
     }
@@ -138,18 +126,13 @@ impl StreamWriter {
         if self.open {
             log::debug!("byte writer finish: stream_id={}", self.stream_id);
             self.open = false;
-            let driver_waker = {
-                let mut core = self.shared.lock().unwrap();
-                if let Ok(mut stream) = core.fsm.stream(self.stream_id) {
-                    if let WriterState::Open(writer) = stream.io().writer() {
-                        writer.finish();
-                    }
+            let mut core = self.shared.lock().unwrap();
+            if let Ok(mut stream) = core.fsm.stream(self.stream_id) {
+                if let WriterState::Open(writer) = stream.io().writer() {
+                    writer.finish();
                 }
-                core.wake_driver()
-            };
-            if let Some(waker) = driver_waker {
-                waker.wake();
             }
+            core.wake_driver();
         }
         StreamWriterFinish { writer: self }
     }
@@ -168,17 +151,11 @@ impl StreamWriter {
             code,
             origin: ResetOrigin::Local,
         }));
-        let driver_waker = {
-            let Ok(mut core) = self.shared.lock() else {
-                return;
-            };
+        if let Ok(mut core) = self.shared.lock() {
             if let Ok(mut stream) = core.fsm.stream(self.stream_id) {
                 stream.reset(StreamResetTarget::Writer, code);
             }
-            core.wake_driver()
-        };
-        if let Some(waker) = driver_waker {
-            waker.wake();
+            core.wake_driver();
         }
     }
 

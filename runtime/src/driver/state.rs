@@ -44,9 +44,11 @@ impl DriverCore {
         }
     }
 
-    pub fn wake_driver(&mut self) -> Option<Waker> {
+    pub fn wake_driver(&mut self) {
         self.dirty = true;
-        self.waker.take()
+        if let Some(waker) = self.waker.take() {
+            waker.wake();
+        }
     }
 }
 
