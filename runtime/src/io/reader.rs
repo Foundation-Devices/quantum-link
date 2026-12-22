@@ -9,7 +9,7 @@ use ql_common::{ResetCode, StreamId};
 use ql_fsm::{ReaderState, StreamResetTarget};
 
 use crate::{
-    driver::{DriverCore, StreamTerminal},
+    driver::{update_waker, DriverCore, StreamTerminal},
     log, QlStreamError, ResetOrigin,
 };
 
@@ -53,12 +53,14 @@ impl StreamReader {
         let poll = match core.fsm.stream(self.stream_id) {
             Ok(mut stream) => {
                 let (meta, mut io) = stream.split_mut();
-                match io.reader() {
+                let state = io.reader();
+                let is_final = matches!(state, ReaderState::Final(_));
+                match state {
                     ReaderState::Open => {
-                        meta.reader_waker = Some(cx.waker().clone());
+                        update_waker(&mut meta.reader_waker, cx.waker());
                         Poll::Pending
                     }
-                    ReaderState::Readable(mut reader) => {
+                    ReaderState::Readable(mut reader) | ReaderState::Final(mut reader) => {
                         let chunk = reader.read().find(|c| !c.is_empty());
                         if let Some(chunk) = chunk {
                             log::trace!(
@@ -67,35 +69,14 @@ impl StreamReader {
                                 chunk.len()
                             );
                             reader.commit_read(chunk.len()).unwrap();
-                            wake_driver = true;
-                            Poll::Ready(Ok(chunk))
-                        } else {
-                            meta.reader_waker = Some(cx.waker().clone());
-                            Poll::Pending
-                        }
-                    }
-                    ReaderState::Final(mut reader) => {
-                        let chunk = reader.read().find(|c| !c.is_empty());
-                        if let Some(chunk) = chunk {
-                            log::trace!(
-                                "byte reader received final chunk: stream_id={} len={}",
-                                self.stream_id,
-                                chunk.len()
-                            );
-                            reader.commit_read(chunk.len()).unwrap();
-                            if reader.readable_bytes() == 0 {
+                            if is_final && reader.readable_bytes() == 0 {
                                 let _ = self.terminal.reader.set(Ok(()));
                             }
                             wake_driver = true;
                             Poll::Ready(Ok(chunk))
                         } else {
-                            log::debug!(
-                                "byte reader delivered clean eof: stream_id={}",
-                                self.stream_id
-                            );
-                            let _ = self.terminal.reader.set(Ok(()));
-                            self.delivered = true;
-                            Poll::Ready(Ok(Bytes::new()))
+                            update_waker(&mut meta.reader_waker, cx.waker());
+                            Poll::Pending
                         }
                     }
                     ReaderState::Finished => {
@@ -103,7 +84,6 @@ impl StreamReader {
                             "byte reader delivered clean eof: stream_id={}",
                             self.stream_id
                         );
-                        let _ = self.terminal.reader.set(Ok(()));
                         self.delivered = true;
                         Poll::Ready(Ok(Bytes::new()))
                     }

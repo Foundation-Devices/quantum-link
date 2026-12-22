@@ -10,7 +10,7 @@ use ql_common::{ResetCode, StreamId};
 use ql_fsm::{StreamResetTarget, WriterState};
 
 use crate::{
-    driver::{DriverCore, StreamTerminal},
+    driver::{update_waker, DriverCore, StreamTerminal},
     log, QlStreamError, ResetOrigin,
 };
 
@@ -68,24 +68,20 @@ impl StreamWriter {
                 let (meta, mut io) = stream.split_mut();
                 match io.writer() {
                     WriterState::Open(mut writer) => {
-                        let wrote = if writer.capacity() > 0 {
-                            writer.write(bytes)
-                        } else {
-                            0
-                        };
+                        let wrote = writer.write(bytes);
                         if bytes.is_empty() {
                             log::trace!("byte writer accepted chunk: stream_id={}", self.stream_id);
                             wake_driver = true;
                             Poll::Ready(Ok(()))
                         } else {
-                            meta.writer_waker = Some(cx.waker().clone());
+                            update_waker(&mut meta.writer_waker, cx.waker());
                             wake_driver = wrote > 0;
                             Poll::Pending
                         }
                     }
                     WriterState::Finished => {
                         self.open = false;
-                        meta.writer_waker = Some(cx.waker().clone());
+                        update_waker(&mut meta.writer_waker, cx.waker());
                         Poll::Pending
                     }
                     WriterState::Reset(code) => {
@@ -174,7 +170,7 @@ impl StreamWriter {
                 let (meta, mut io) = stream.split_mut();
                 match io.writer() {
                     WriterState::Open(_) | WriterState::Finished => {
-                        meta.writer_waker = Some(cx.waker().clone());
+                        update_waker(&mut meta.writer_waker, cx.waker());
                         Poll::Pending
                     }
                     WriterState::Reset(code) => {

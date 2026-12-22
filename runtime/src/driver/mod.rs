@@ -11,7 +11,9 @@ use ql_common::{StreamInfo, QID};
 use ql_fsm::{Event, OutboundWrite, PeerStatus, WriteId};
 use ql_wire::{PeerBundle, SessionCloseCode};
 
-pub use self::state::{ConnectAction, DriverCore, DriverStreamIo, StreamTerminal};
+pub use self::state::{
+    update_waker, ConnectAction, DriverCore, DriverStreamIo, StreamTerminal,
+};
 use crate::{
     io, log,
     platform::{QlInbound, QlPlatform, QlTimer},
@@ -249,10 +251,10 @@ where
         let poll = match step {
             0 => {
                 let mut core = shared.lock().unwrap();
-                if core.dirty || core.closed {
+                if core.dirty {
                     Poll::Ready(DriverStep::Wake)
                 } else {
-                    core.waker = Some(cx.waker().clone());
+                    update_waker(&mut core.waker, cx.waker());
                     Poll::Pending
                 }
             }

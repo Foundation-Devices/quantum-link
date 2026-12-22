@@ -52,6 +52,14 @@ impl DriverCore {
     }
 }
 
+pub fn update_waker(slot: &mut Option<Waker>, waker: &Waker) {
+    match slot {
+        Some(existing) if existing.will_wake(waker) => {}
+        Some(existing) => existing.clone_from(waker),
+        None => *slot = Some(waker.clone()),
+    }
+}
+
 #[derive(Default)]
 pub struct StreamTerminal {
     pub reader: OnceLock<Result<(), QlStreamError>>,
