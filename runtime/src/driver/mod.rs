@@ -1,62 +1,144 @@
 mod state;
 
 use std::{
-    future::Future,
+    future::{poll_fn, Future},
     pin::{pin, Pin},
+    sync::{Arc, Mutex},
     task::{Context, Poll},
 };
 
-use async_channel::Recv;
-use futures_lite::future::poll_fn;
-use ql_common::{ResetCode, StreamInfo};
-use ql_fsm::{Event, QlFsm, StreamResetTarget, WriteId};
-use ql_wire::SessionCloseCode;
+use ql_common::{StreamInfo, QID};
+use ql_fsm::{Event, OutboundWrite, PeerStatus, WriteId};
+use ql_wire::{PeerBundle, SessionCloseCode};
 
-use self::state::{DriverState, DriverStreamIo};
+pub use self::state::{DriverCore, DriverStreamIo, HalfTerminal};
 use crate::{
-    command::Command,
     io, log,
     platform::{QlInbound, QlPlatform, QlTimer},
-    Runtime,
+    QlStream, Runtime,
 };
 
 impl<P: QlPlatform> Runtime<P> {
     #[allow(clippy::future_not_send)]
     pub async fn run(self) {
         let Self {
-            identity,
             mut platform,
             config,
-            rx,
-            tx,
+            shared,
         } = self;
 
-        let mut fsm = QlFsm::<DriverStreamIo>::new(config.fsm, identity, platform.now());
+        let max_writes = config.max_concurrent_message_writes.max(1);
+        let mut terminal_write: Option<OutboundWrite> = None;
+        let mut in_flight: Vec<InFlightWrite<P::WriteMessageFut<'_>>> = Vec::new();
+        let mut events: Vec<DrainedEvent> = Vec::new();
+        let mut pending_writes: Vec<(OutboundWrite, bool)> = Vec::new();
 
-        let mut state = DriverState {
-            runtime_tx: tx,
-            max_concurrent_message_writes: config.max_concurrent_message_writes.max(1),
-            terminal_write: None,
-        };
-
-        let mut in_flight = Vec::new();
         let timer = platform.timer();
         let mut timer = pin!(timer);
         let inbound = platform.inbound();
         let mut inbound = pin!(inbound);
-        let recv_future = rx.recv();
-        let mut recv_future = pin!(recv_future);
         let mut poll_cursor = 0usize;
 
         loop {
-            state.drain_fsm_events(&mut fsm, &platform);
-            state.fill_write_slots(&mut fsm, &platform, &mut in_flight);
-            timer.as_mut().set_deadline(fsm.next_deadline());
+            let (deadline, closed) = {
+                let mut core = shared.lock().unwrap();
+
+                if let Some(code) = core.pending_close.take() {
+                    log::info!("closing session: code={code:?}");
+                    core.fsm.close_session(code, platform.crypto());
+                    drain_fsm_events(&mut core, &shared, &mut events, &mut terminal_write);
+                }
+                if core.pending_unpair {
+                    core.pending_unpair = false;
+                    log::info!("unpairing peer");
+                    core.fsm.unpair(platform.crypto());
+                    drain_fsm_events(&mut core, &shared, &mut events, &mut terminal_write);
+                }
+                if core.pending_connect {
+                    core.pending_connect = false;
+                    log::info!("starting IK connect");
+                    if core
+                        .fsm
+                        .connect_ik(platform.now(), platform.crypto())
+                        .is_err()
+                    {
+                        log::warn!("IK connect ignored: no bound peer");
+                    }
+                }
+                if let Some(invite) = core.pending_start_pairing.take() {
+                    log::info!("starting XX pairing");
+                    core.fsm
+                        .connect_xx(platform.now(), invite, platform.crypto());
+                }
+
+                drain_fsm_events(&mut core, &shared, &mut events, &mut terminal_write);
+
+                let slots = max_writes.saturating_sub(in_flight.len());
+                for _ in 0..slots {
+                    if let Some(write) = terminal_write.take() {
+                        pending_writes.push((write, true));
+                    } else if let Some(write) = core
+                        .fsm
+                        .take_next_write(platform.now(), platform.crypto())
+                    {
+                        pending_writes.push((write, false));
+                    } else {
+                        break;
+                    }
+                }
+
+                core.dirty = false;
+                (core.fsm.next_deadline(), core.closed)
+            };
+
+            deliver_events(&platform, &mut events);
+
+            for (write, is_terminal) in pending_writes.drain(..) {
+                log::trace!(
+                    "queueing transport write: bytes={} write_id={:?}",
+                    write.record.len(),
+                    write.write_id
+                );
+                in_flight.push(InFlightWrite {
+                    write_id: write.write_id,
+                    is_terminal,
+                    future: platform.write_message(write.record),
+                });
+            }
+
+            if closed {
+                log::debug!(
+                    "runtime handle dropped: in_flight_writes={}",
+                    in_flight.len()
+                );
+                let in_flight_terminal = in_flight
+                    .iter()
+                    .position(|write| write.is_terminal)
+                    .map(|index| in_flight.swap_remove(index));
+                in_flight.clear();
+
+                {
+                    let mut core = shared.lock().unwrap();
+                    core.fsm
+                        .close_session(SessionCloseCode::CANCELLED, platform.crypto());
+                    drain_fsm_events(&mut core, &shared, &mut events, &mut terminal_write);
+                }
+                deliver_events(&platform, &mut events);
+
+                if let Some(write) = in_flight_terminal {
+                    let _ = write.future.await;
+                } else if let Some(write) = terminal_write.take() {
+                    let _ = platform.write_message(write.record).await;
+                }
+                break;
+            }
+
+            timer.as_mut().set_deadline(deadline);
 
             let step = poll_fn(|cx| {
                 next_step(
                     cx,
-                    recv_future.as_mut(),
+                    &shared,
                     inbound.as_mut(),
                     timer.as_mut(),
                     &mut in_flight,
@@ -67,13 +149,16 @@ impl<P: QlPlatform> Runtime<P> {
             poll_cursor = (poll_cursor + 1) % STEP_COUNT;
 
             match step {
-                DriverStep::Command(command) => {
-                    log::trace!("processing command: kind={}", command.kind());
-                    state.drive_command(&mut fsm, command, &platform);
-                }
+                DriverStep::Wake => {}
                 DriverStep::Inbound(bytes) => {
                     log::trace!("received transport frame: len={}", bytes.len());
-                    if let Err(e) = fsm.receive(platform.now(), bytes, platform.crypto()) {
+                    let recv_err = {
+                        let mut core = shared.lock().unwrap();
+                        core.fsm
+                            .receive(platform.now(), bytes, platform.crypto())
+                            .err()
+                    };
+                    if let Some(e) = recv_err {
                         log::info!("receive rejected frame: error={e:?}");
                         platform.handle_recv_error(e);
                     }
@@ -85,25 +170,14 @@ impl<P: QlPlatform> Runtime<P> {
                         "write completed: success={success} index={index} write_id={write_id:?}",
                     );
                     if let Some(write_id) = write_id {
-                        fsm.complete_write(platform.now(), write_id, success);
+                        let mut core = shared.lock().unwrap();
+                        core.fsm.complete_write(platform.now(), write_id, success);
                     }
                 }
                 DriverStep::TimerExpired => {
                     log::trace!("timer expired");
-                    fsm.on_timer(platform.now(), platform.crypto());
-                }
-                DriverStep::Closed => {
-                    log::debug!(
-                        "command channel closed: in_flight_writes={}",
-                        in_flight.len()
-                    );
-                    in_flight.clear();
-                    fsm.close_session(SessionCloseCode::CANCELLED, platform.crypto());
-                    state.drain_fsm_events(&mut fsm, &platform);
-                    if let Some(write) = state.terminal_write.take() {
-                        let _ = platform.write_message(write.record).await;
-                    }
-                    break;
+                    let mut core = shared.lock().unwrap();
+                    core.fsm.on_timer(platform.now(), platform.crypto());
                 }
             }
         }
@@ -113,22 +187,28 @@ impl<P: QlPlatform> Runtime<P> {
 
 struct InFlightWrite<F> {
     write_id: Option<WriteId>,
+    is_terminal: bool,
     future: F,
 }
 
+enum DrainedEvent {
+    NewPeer(PeerBundle),
+    PeerStatusChanged(Option<QID>, PeerStatus),
+    Opened(StreamInfo, QlStream),
+}
+
 enum DriverStep {
-    Command(Command),
+    Wake,
     Inbound(Vec<u8>),
     WriteCompleted { index: usize, success: bool },
     TimerExpired,
-    Closed,
 }
 
 const STEP_COUNT: usize = 4;
 
 fn next_step<T, F, I>(
     cx: &mut Context<'_>,
-    mut recv_future: Pin<&mut Recv<'_, Command>>,
+    shared: &Mutex<DriverCore>,
     mut inbound: Pin<&mut I>,
     mut timer: Pin<&mut T>,
     in_flight: &mut [InFlightWrite<F>],
@@ -142,10 +222,15 @@ where
     for offset in 0..STEP_COUNT {
         let step = (start + offset) % STEP_COUNT;
         let poll = match step {
-            0 => recv_future
-                .as_mut()
-                .poll(cx)
-                .map(|res| res.map_or(DriverStep::Closed, DriverStep::Command)),
+            0 => {
+                let mut core = shared.lock().unwrap();
+                if core.dirty || core.closed {
+                    Poll::Ready(DriverStep::Wake)
+                } else {
+                    core.waker = Some(cx.waker().clone());
+                    Poll::Pending
+                }
+            }
             1 => inbound.as_mut().poll_recv(cx).map(DriverStep::Inbound),
             2 => {
                 for (index, write) in in_flight.iter_mut().enumerate() {
@@ -169,176 +254,76 @@ where
     Poll::Pending
 }
 
-impl DriverState {
-    #[allow(clippy::too_many_lines)]
-    fn drive_command<P: QlPlatform>(
-        &mut self,
-        fsm: &mut QlFsm<DriverStreamIo>,
-        command: Command,
-        platform: &P,
-    ) {
-        match command {
-            Command::BindPeer { peer } => {
-                log::info!("binding peer");
-                fsm.bind_peer(peer);
-            }
-            Command::Connect => {
-                log::info!("starting IK connect");
-                if fsm.connect_ik(platform.now(), platform.crypto()).is_err() {
-                    log::warn!("IK connect ignored: no bound peer");
+fn drain_fsm_events(
+    core: &mut DriverCore,
+    shared: &Arc<Mutex<DriverCore>>,
+    events: &mut Vec<DrainedEvent>,
+    terminal_write: &mut Option<OutboundWrite>,
+) {
+    while let Some(event) = core.fsm.poll_event() {
+        log::trace!("polled FSM event: event={event:?}");
+        match event {
+            Event::NewPeer => {
+                log::info!("new ql peer");
+                if let Some(peer) = core.fsm.peer().cloned() {
+                    events.push(DrainedEvent::NewPeer(peer));
                 }
             }
-            Command::ArmPairing { token } => {
-                log::info!("arming inbound pairing");
-                fsm.arm_pairing(token);
+            Event::PeerStatusChanged(status) => {
+                let peer = core.fsm.peer().map(|peer| peer.qid);
+                log::info!("peer status changed: peer={peer:?} status={status:?}");
+                events.push(DrainedEvent::PeerStatusChanged(peer, status));
             }
-            Command::DisarmPairing => {
-                log::info!("disarming inbound pairing");
-                fsm.disarm_pairing();
-            }
-            Command::StartPairing { invite } => {
-                log::info!(" starting XX pairing");
-                fsm.connect_xx(platform.now(), invite, platform.crypto());
-            }
-            Command::CloseSession { code } => {
-                log::info!("closing session: code={code:?}");
-                fsm.close_session(code, platform.crypto());
-            }
-            Command::Unpair => {
-                log::info!("unpairing peer");
-                fsm.unpair(platform.crypto());
-            }
-            Command::OpenStream {
-                header,
-                options,
-                start,
-            } => {
-                log::info!("open stream requested");
-
-                let mut stream = match fsm.open_stream(header, options) {
-                    Ok(stream_ops) => stream_ops,
-                    Err(error) => {
-                        log::warn!("open stream failed");
-                        let _ = start.send(Err(error));
-                        return;
-                    }
+            Event::Opened(stream_id) => {
+                log::info!("inbound stream opened: stream_id={stream_id}");
+                let Some(qid) = core.fsm.peer().map(|peer| peer.qid) else {
+                    continue;
+                };
+                let Ok(mut stream) = core.fsm.stream(stream_id) else {
+                    continue;
                 };
                 let (metadata, stream_io) = stream.split_mut();
-                let stream_id = stream_io.stream_id();
-                log::info!("open stream allocated: stream_id={stream_id}");
-                let (reader, writer, reader_io, writer_io) =
-                    io::new_stream(stream_id, self.runtime_tx.clone());
-                metadata.initialize(writer_io, reader_io, stream_io);
-                if start.send(Ok((reader, writer))).is_err() {
-                    log::warn!("open stream cancelled before delivery: stream_id={stream_id}");
-                    stream.reset(StreamResetTarget::Both, ResetCode::DROPPED);
-                    return;
-                }
-                stream.poll_writable();
+                let header = Box::<[u8]>::from(stream_io.header());
+                let (reader, writer, reader_terminal, writer_terminal) =
+                    io::new_stream(stream_id, shared.clone());
+                metadata.initialize(reader_terminal, writer_terminal, stream_io);
+                events.push(DrainedEvent::Opened(
+                    StreamInfo {
+                        qid,
+                        stream_id,
+                        header,
+                    },
+                    QlStream { writer, reader },
+                ));
             }
-            Command::PollInbound { stream_id } => {
-                log::trace!("poll inbound requested: stream_id={stream_id}");
-                if let Ok(mut stream) = fsm.stream(stream_id) {
-                    stream.poll_readable();
+            Event::SessionClosed { close, write } => {
+                log::info!("session closed: frame={close:?}");
+                *terminal_write = Some(*write);
+            }
+            Event::Unpaired { write } => {
+                log::info!("peer unpaired");
+                if let Some(write) = write {
+                    *terminal_write = Some(*write);
                 }
             }
-            Command::PollStream { stream_id } => {
-                log::trace!("poll stream requested: stream_id={stream_id}");
-                if let Ok(mut stream) = fsm.stream(stream_id) {
-                    stream.poll_writable();
-                }
+        }
+    }
+}
+
+fn deliver_events<P: QlPlatform>(platform: &P, events: &mut Vec<DrainedEvent>) {
+    for event in events.drain(..) {
+        match event {
+            DrainedEvent::NewPeer(peer) => platform.persist_peer(peer),
+            DrainedEvent::PeerStatusChanged(peer, status) => {
+                platform.handle_peer_status(peer, status);
             }
-            Command::ResetStream {
-                stream_id,
-                target,
-                code,
-            } => {
-                log::debug!(
-                    "reset stream command: stream_id={stream_id} target={target:?} code={code:?}"
+            DrainedEvent::Opened(info, stream) => {
+                log::info!(
+                    "delivering inbound stream to platform: stream_id={}",
+                    info.stream_id
                 );
-                if let Ok(mut stream) = fsm.stream(stream_id) {
-                    stream.reset(target, code);
-                }
+                platform.handle_inbound(info, stream);
             }
-        }
-    }
-
-    fn drain_fsm_events<P: QlPlatform>(&mut self, fsm: &mut QlFsm<DriverStreamIo>, platform: &P) {
-        while let Some(event) = fsm.poll_event() {
-            log::trace!("polled FSM event: event={event:?}");
-            match event {
-                Event::NewPeer => {
-                    log::info!("new ql peer");
-                    if let Some(peer) = fsm.peer().cloned() {
-                        platform.persist_peer(peer);
-                    }
-                }
-                Event::PeerStatusChanged(status) => {
-                    let peer = fsm.peer().map(|peer| peer.qid);
-                    log::info!("peer status changed: peer={peer:?} status={status:?}");
-                    platform.handle_peer_status(peer, status);
-                }
-                Event::Opened(stream_id) => {
-                    log::info!("inbound stream opened: stream_id={stream_id}");
-                    let Some(qid) = fsm.peer().map(|peer| peer.qid) else {
-                        continue;
-                    };
-                    let Ok(mut stream) = fsm.stream(stream_id) else {
-                        continue;
-                    };
-                    let (metadata, stream_io) = stream.split_mut();
-                    let header = Box::<[u8]>::from(stream_io.header());
-                    let (reader, writer, reader_io, writer_io) =
-                        io::new_stream(stream_id, self.runtime_tx.clone());
-                    metadata.initialize(writer_io, reader_io, stream_io);
-
-                    log::info!("delivering inbound stream to platform: stream_id={stream_id}");
-                    platform.handle_inbound(
-                        StreamInfo {
-                            qid,
-                            stream_id,
-                            header,
-                        },
-                        crate::QlStream { writer, reader },
-                    );
-                }
-                Event::SessionClosed { close, write } => {
-                    log::info!("session closed: frame={close:?}");
-                    self.terminal_write = Some(*write);
-                }
-                Event::Unpaired { write } => {
-                    log::info!("peer unpaired");
-                    if let Some(write) = write {
-                        self.terminal_write = Some(*write);
-                    }
-                }
-            }
-        }
-    }
-
-    fn fill_write_slots<'a, P: QlPlatform + 'a>(
-        &mut self,
-        fsm: &mut QlFsm<DriverStreamIo>,
-        platform: &'a P,
-        in_flight: &mut Vec<InFlightWrite<P::WriteMessageFut<'a>>>,
-    ) {
-        while in_flight.len() < self.max_concurrent_message_writes {
-            let Some(write) = self
-                .terminal_write
-                .take()
-                .or_else(|| fsm.take_next_write(platform.now(), platform.crypto()))
-            else {
-                break;
-            };
-            log::trace!(
-                "queueing transport write: bytes={} write_id={:?}",
-                write.record.len(),
-                write.write_id
-            );
-            in_flight.push(InFlightWrite {
-                write_id: write.write_id,
-                future: platform.write_message(write.record),
-            });
         }
     }
 }

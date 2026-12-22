@@ -12,7 +12,6 @@ pub use self::{
     platform::*,
 };
 
-pub(crate) mod command;
 pub(crate) mod driver;
 mod error;
 pub mod handle;
@@ -25,8 +24,12 @@ pub mod rpc;
 #[cfg(test)]
 mod tests;
 
-use ql_fsm::QlFsmConfig;
+use std::sync::{Arc, Mutex};
+
+use ql_fsm::{QlFsm, QlFsmConfig};
 use ql_wire::QlIdentity;
+
+use self::driver::{DriverCore, DriverStreamIo};
 
 #[derive(Debug, Clone, Copy)]
 pub struct RuntimeConfig {
@@ -44,11 +47,9 @@ impl Default for RuntimeConfig {
 }
 
 pub struct Runtime<P> {
-    identity: QlIdentity,
     platform: P,
     config: RuntimeConfig,
-    rx: async_channel::Receiver<command::Command>,
-    tx: async_channel::Sender<command::Command>,
+    shared: Arc<Mutex<DriverCore>>,
 }
 
 pub fn new_runtime<P>(
@@ -59,15 +60,14 @@ pub fn new_runtime<P>(
 where
     P: QlPlatform,
 {
-    let (tx, rx) = async_channel::unbounded();
-    let handle = RuntimeHandle::new(tx.clone());
+    let fsm = QlFsm::<DriverStreamIo>::new(config.fsm, identity, platform.now());
+    let shared = Arc::new(Mutex::new(DriverCore::new(fsm)));
+    let handle = RuntimeHandle::new(shared.clone());
     (
         Runtime {
-            identity,
             platform,
             config,
-            rx,
-            tx,
+            shared,
         },
         handle,
     )

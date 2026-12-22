@@ -1,108 +1,149 @@
 use std::{
     future::poll_fn,
+    sync::{Arc, Mutex},
     task::{Context, Poll},
 };
 
 use bytes::Bytes;
-use ql_common::ResetCode;
-use ql_fsm::StreamResetTarget;
+use ql_common::{ResetCode, StreamId};
+use ql_fsm::{ReaderState, StreamResetTarget};
 
-use super::{
-    inner::{Item, RxInner},
-    slot::PopError,
-    Rx,
+use crate::{
+    driver::{DriverCore, HalfTerminal},
+    log, QlStreamError, ResetOrigin,
 };
-use crate::{command::Command, log, QlStreamError};
 
 pub struct StreamReader {
-    rx: Rx,
-    terminal: ReaderTerminalState,
-    runtime_tx: async_channel::Sender<Command>,
+    stream_id: StreamId,
+    shared: Arc<Mutex<DriverCore>>,
+    terminal: Arc<HalfTerminal>,
+    delivered: bool,
 }
-
-enum ReaderTerminalState {
-    Open,
-    Delivered,
-}
-
-unsafe impl Sync for StreamReader {}
 
 impl std::fmt::Debug for StreamReader {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("StreamReader")
-            .field("stream_id", &self.rx.stream_id())
-            .field(
-                "terminal",
-                &matches!(self.terminal, ReaderTerminalState::Delivered),
-            )
+            .field("stream_id", &self.stream_id)
+            .field("terminal", &self.delivered)
             .finish_non_exhaustive()
     }
 }
 
 impl StreamReader {
-    pub(crate) fn new(shared: Rx, runtime_tx: async_channel::Sender<Command>) -> Self {
+    pub(crate) fn new(
+        stream_id: StreamId,
+        shared: Arc<Mutex<DriverCore>>,
+        terminal: Arc<HalfTerminal>,
+    ) -> Self {
         Self {
-            rx: shared,
-            terminal: ReaderTerminalState::Open,
-            runtime_tx,
+            stream_id,
+            shared,
+            terminal,
+            delivered: false,
         }
     }
 
     pub fn poll_read(&mut self, cx: &mut Context<'_>) -> Poll<Result<Bytes, QlStreamError>> {
-        if matches!(self.terminal, ReaderTerminalState::Delivered) {
+        if self.delivered {
             return Poll::Ready(Ok(Bytes::new()));
         }
 
-        match self.try_read_ready() {
-            Poll::Ready(result) => return Poll::Ready(result),
-            Poll::Pending => {}
-        }
-
-        self.rx.register_waiter(cx.waker());
-
-        match self.try_read_ready() {
-            Poll::Ready(result) => {
-                self.rx.unregister_waiter();
-                Poll::Ready(result)
-            }
-            Poll::Pending => Poll::Pending,
-        }
-    }
-
-    fn try_read_ready(&mut self) -> Poll<Result<Bytes, QlStreamError>> {
-        match self.rx.pop() {
-            Ok(Item::Chunk(bytes)) => {
-                log::trace!(
-                    "byte reader received chunk: stream_id={} len={}",
-                    self.rx.stream_id(),
-                    bytes.len()
-                );
-                let _ = self.runtime_tx.try_send(Command::PollInbound {
-                    stream_id: self.rx.stream_id(),
-                });
-                Poll::Ready(Ok(bytes))
-            }
-            Ok(Item::Error(error)) => {
-                log::debug!(
-                    "byte reader delivered terminal error: stream_id={} error={:?}",
-                    self.rx.stream_id(),
-                    error
-                );
-                self.terminal = ReaderTerminalState::Delivered;
-                Poll::Ready(Err(error))
-            }
-            Err(PopError) => {
-                if RxInner::is_finished(self.rx.load_state()) {
-                    log::debug!(
-                        "byte reader delivered clean eof: stream_id={}",
-                        self.rx.stream_id()
-                    );
-                    self.terminal = ReaderTerminalState::Delivered;
-                    return Poll::Ready(Ok(Bytes::new()));
+        let (poll, driver_waker) = {
+            let mut core = self.shared.lock().unwrap();
+            let mut wake_driver = false;
+            let poll = match core.fsm.stream(self.stream_id) {
+                Ok(mut stream) => {
+                    let (meta, mut io) = stream.split_mut();
+                    match io.reader() {
+                        ReaderState::Open => {
+                            meta.reader_waker = Some(cx.waker().clone());
+                            Poll::Pending
+                        }
+                        ReaderState::Readable(mut reader) => {
+                            let chunk = reader.read().find(|c| !c.is_empty());
+                            if let Some(chunk) = chunk {
+                                log::trace!(
+                                    "byte reader received chunk: stream_id={} len={}",
+                                    self.stream_id,
+                                    chunk.len()
+                                );
+                                reader.commit_read(chunk.len()).unwrap();
+                                wake_driver = true;
+                                Poll::Ready(Ok(chunk))
+                            } else {
+                                meta.reader_waker = Some(cx.waker().clone());
+                                Poll::Pending
+                            }
+                        }
+                        ReaderState::Final(mut reader) => {
+                            let chunk = reader.read().find(|c| !c.is_empty());
+                            if let Some(chunk) = chunk {
+                                log::trace!(
+                                    "byte reader received final chunk: stream_id={} len={}",
+                                    self.stream_id,
+                                    chunk.len()
+                                );
+                                reader.commit_read(chunk.len()).unwrap();
+                                if reader.readable_bytes() == 0 {
+                                    self.terminal.set_finished();
+                                }
+                                wake_driver = true;
+                                Poll::Ready(Ok(chunk))
+                            } else {
+                                log::debug!(
+                                    "byte reader delivered clean eof: stream_id={}",
+                                    self.stream_id
+                                );
+                                self.terminal.set_finished();
+                                self.delivered = true;
+                                Poll::Ready(Ok(Bytes::new()))
+                            }
+                        }
+                        ReaderState::Finished => {
+                            log::debug!(
+                                "byte reader delivered clean eof: stream_id={}",
+                                self.stream_id
+                            );
+                            self.terminal.set_finished();
+                            self.delivered = true;
+                            Poll::Ready(Ok(Bytes::new()))
+                        }
+                        ReaderState::Reset(code) => {
+                            let error = QlStreamError::StreamReset {
+                                code,
+                                origin: ResetOrigin::Peer,
+                            };
+                            log::debug!(
+                                "byte reader delivered terminal error: stream_id={} error={error:?}",
+                                self.stream_id
+                            );
+                            self.delivered = true;
+                            Poll::Ready(Err(error))
+                        }
+                    }
                 }
-                Poll::Pending
-            }
+                Err(_) => {
+                    self.delivered = true;
+                    let result = match self.terminal.load() {
+                        Some(Ok(())) => Ok(Bytes::new()),
+                        Some(Err(err)) => Err(err),
+                        None => Err(QlStreamError::NoSession),
+                    };
+                    Poll::Ready(result)
+                }
+            };
+            let driver_waker = if wake_driver {
+                core.wake_driver()
+            } else {
+                None
+            };
+            (poll, driver_waker)
+        };
+
+        if let Some(waker) = driver_waker {
+            waker.wake();
         }
+        poll
     }
 
     pub async fn read(&mut self) -> Result<Bytes, QlStreamError> {
@@ -110,69 +151,31 @@ impl StreamReader {
     }
 
     pub fn reset(&mut self, code: ResetCode) {
-        if matches!(self.terminal, ReaderTerminalState::Delivered) {
+        if self.delivered {
             return;
         }
         log::debug!(
             "byte reader reset: stream_id={:?} code={:?}",
-            self.rx.stream_id(),
+            self.stream_id,
             code
         );
-        self.terminal = ReaderTerminalState::Delivered;
-        let _ = self.runtime_tx.try_send(Command::ResetStream {
-            stream_id: self.rx.stream_id(),
-            target: StreamResetTarget::Reader,
-            code,
-        });
+        self.delivered = true;
+        self.terminal.set_reset(code, ResetOrigin::Local);
+        let driver_waker = {
+            let mut core = self.shared.lock().unwrap();
+            if let Ok(mut stream) = core.fsm.stream(self.stream_id) {
+                stream.reset(StreamResetTarget::Reader, code);
+            }
+            core.wake_driver()
+        };
+        if let Some(waker) = driver_waker {
+            waker.wake();
+        }
     }
 }
 
 impl Drop for StreamReader {
     fn drop(&mut self) {
         self.reset(ResetCode::DROPPED);
-    }
-}
-
-#[cfg(all(test, loom))]
-mod loom_tests {
-    use std::task::{Context, Poll, Waker};
-
-    use bytes::Bytes;
-    use loom::thread;
-    use ql_fsm::StreamResetTarget;
-
-    use super::*;
-    use crate::io::sync::loom::*;
-
-    #[test]
-    fn poll_read_observes_chunk_racing_with_registration() {
-        check_model(|| {
-            let inner = shared();
-            let mut reader = StreamReader::new(Rx(inner.clone()), handle());
-            let mut cx = Context::from_waker(Waker::noop());
-
-            let producer = {
-                let inner = inner.clone();
-                thread::spawn(move || {
-                    inner.rx.try_write(Bytes::from_static(b"abc")).unwrap();
-                })
-            };
-
-            let first = reader.poll_read(&mut cx);
-            producer.join().unwrap();
-
-            match first {
-                Poll::Ready(Ok(bytes)) => {
-                    assert_eq!(bytes, Bytes::from_static(b"abc"));
-                }
-                Poll::Pending => {
-                    assert_eq!(
-                        reader.poll_read(&mut cx),
-                        Poll::Ready(Ok(Bytes::from_static(b"abc")))
-                    );
-                }
-                other => panic!("unexpected first poll result: {other:?}"),
-            }
-        });
     }
 }

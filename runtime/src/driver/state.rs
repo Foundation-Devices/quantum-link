@@ -1,230 +1,215 @@
-use bytes::Bytes;
-use ql_fsm::{OutboundWrite, ReaderState, StreamIo, StreamMeta, StreamResetEvent, WriterState};
-
-use crate::{
-    command::Command,
-    io::{Rx, Tx},
-    log, QlStreamError,
+use std::{
+    sync::{
+        atomic::{AtomicU64, AtomicU8, Ordering},
+        Arc,
+    },
+    task::Waker,
 };
 
-pub struct DriverState {
-    pub runtime_tx: async_channel::Sender<Command>,
-    pub max_concurrent_message_writes: usize,
-    pub terminal_write: Option<OutboundWrite>,
+use ql_common::{ResetCode, StreamId};
+use ql_fsm::{
+    PairingInvite, QlFsm, ReaderState, StreamIo, StreamMeta, StreamResetEvent, WriterState,
+};
+use ql_wire::SessionCloseCode;
+
+use crate::{log, QlStreamError, ResetOrigin};
+
+pub struct DriverCore {
+    pub fsm: QlFsm<DriverStreamIo>,
+    pub waker: Option<Waker>,
+    pub dirty: bool,
+    pub pending_connect: bool,
+    pub pending_start_pairing: Option<PairingInvite>,
+    pub pending_close: Option<SessionCloseCode>,
+    pub pending_unpair: bool,
+    pub closed: bool,
+}
+
+impl DriverCore {
+    pub fn new(fsm: QlFsm<DriverStreamIo>) -> Self {
+        Self {
+            fsm,
+            waker: None,
+            dirty: false,
+            pending_connect: false,
+            pending_start_pairing: None,
+            pending_close: None,
+            pending_unpair: false,
+            closed: false,
+        }
+    }
+
+    pub fn wake_driver(&mut self) -> Option<Waker> {
+        self.dirty = true;
+        self.waker.take()
+    }
+}
+
+pub struct HalfTerminal {
+    tag: AtomicU8,
+    code: AtomicU64,
+}
+
+impl HalfTerminal {
+    const OPEN: u8 = 0;
+    const FINISHED: u8 = 1;
+    const NO_SESSION: u8 = 2;
+    const RESET_LOCAL: u8 = 3;
+    const RESET_PEER: u8 = 4;
+
+    pub fn new() -> Self {
+        Self {
+            tag: AtomicU8::new(Self::OPEN),
+            code: AtomicU64::new(0),
+        }
+    }
+
+    pub fn set_finished(&self) {
+        let _ = self.tag.compare_exchange(
+            Self::OPEN,
+            Self::FINISHED,
+            Ordering::Release,
+            Ordering::Relaxed,
+        );
+    }
+
+    pub fn set_no_session(&self) {
+        let _ = self.tag.compare_exchange(
+            Self::OPEN,
+            Self::NO_SESSION,
+            Ordering::Release,
+            Ordering::Relaxed,
+        );
+    }
+
+    pub fn set_reset(&self, code: ResetCode, origin: ResetOrigin) {
+        let next = match origin {
+            ResetOrigin::Local => Self::RESET_LOCAL,
+            ResetOrigin::Peer => Self::RESET_PEER,
+        };
+        if self.tag.load(Ordering::Relaxed) == Self::OPEN {
+            self.code.store(code.0, Ordering::Relaxed);
+            let _ = self
+                .tag
+                .compare_exchange(Self::OPEN, next, Ordering::Release, Ordering::Relaxed);
+        }
+    }
+
+    pub fn load(&self) -> Option<Result<(), QlStreamError>> {
+        match self.tag.load(Ordering::Acquire) {
+            Self::OPEN => None,
+            Self::FINISHED => Some(Ok(())),
+            Self::NO_SESSION => Some(Err(QlStreamError::NoSession)),
+            Self::RESET_LOCAL => Some(Err(QlStreamError::StreamReset {
+                code: ResetCode(self.code.load(Ordering::Relaxed)),
+                origin: ResetOrigin::Local,
+            })),
+            Self::RESET_PEER => Some(Err(QlStreamError::StreamReset {
+                code: ResetCode(self.code.load(Ordering::Relaxed)),
+                origin: ResetOrigin::Peer,
+            })),
+            _ => unreachable!(),
+        }
+    }
 }
 
 #[derive(Default)]
 pub struct DriverStreamIo {
-    outbound: Option<OutboundIo>,
-    inbound: Option<Rx>,
-}
-
-struct OutboundIo {
-    tx: Tx,
-    pending: Bytes,
+    pub reader_waker: Option<Waker>,
+    pub writer_waker: Option<Waker>,
+    reader_terminal: Option<Arc<HalfTerminal>>,
+    writer_terminal: Option<Arc<HalfTerminal>>,
 }
 
 impl DriverStreamIo {
-    pub fn initialize(&mut self, tx: Tx, rx: Rx, mut stream: StreamIo<'_>) {
-        self.outbound = match stream.writer() {
-            WriterState::Open(_) => Some(OutboundIo {
-                tx,
-                pending: Bytes::new(),
-            }),
-            WriterState::Finished => {
-                tx.finish();
-                None
-            }
-            WriterState::Reset(code) => {
-                let error = QlStreamError::StreamReset {
-                    code,
-                    origin: crate::ResetOrigin::Peer,
-                };
-                let _ = tx.fail(error);
-                None
-            }
-        };
-        self.inbound = match stream.reader() {
-            ReaderState::Open | ReaderState::Readable(_) | ReaderState::Final(_) => Some(rx),
-            ReaderState::Finished => {
-                rx.finish();
-                None
-            }
-            ReaderState::Reset(code) => {
-                let error = QlStreamError::StreamReset {
-                    code,
-                    origin: crate::ResetOrigin::Peer,
-                };
-                rx.fail(error);
-                None
-            }
-        };
-        self.poll_inbound(stream);
-    }
-
-    fn outbound_fail(&mut self, error: QlStreamError) {
-        if let Some(outbound) = self.outbound.take() {
-            let _ = outbound.tx.fail(error);
+    pub fn initialize(
+        &mut self,
+        reader_terminal: Arc<HalfTerminal>,
+        writer_terminal: Arc<HalfTerminal>,
+        mut stream: StreamIo<'_>,
+    ) {
+        match stream.writer() {
+            WriterState::Open(_) => {}
+            WriterState::Finished => writer_terminal.set_finished(),
+            WriterState::Reset(code) => writer_terminal.set_reset(code, ResetOrigin::Peer),
         }
-    }
-
-    fn inbound_fail(&mut self, error: QlStreamError) {
-        if let Some(inbound) = self.inbound.take() {
-            inbound.fail(error);
+        match stream.reader() {
+            ReaderState::Open | ReaderState::Readable(_) | ReaderState::Final(_) => {}
+            ReaderState::Finished => reader_terminal.set_finished(),
+            ReaderState::Reset(code) => reader_terminal.set_reset(code, ResetOrigin::Peer),
         }
-    }
-
-    pub fn poll_inbound(&mut self, mut stream: StreamIo<'_>) {
-        let stream_id = stream.stream_id();
-        let (mut reader, finished) = match stream.reader() {
-            ReaderState::Open => return,
-            ReaderState::Readable(reader) => (reader, false),
-            ReaderState::Final(reader) => (reader, true),
-            ReaderState::Finished => {
-                if let Some(inbound) = self.inbound.take() {
-                    inbound.finish();
-                }
-                return;
-            }
-            ReaderState::Reset(code) => {
-                self.inbound_fail(QlStreamError::StreamReset {
-                    code,
-                    origin: crate::ResetOrigin::Peer,
-                });
-                return;
-            }
-        };
-        let Some(inbound) = self.inbound.as_ref() else {
-            return;
-        };
-
-        log::trace!(
-            "draining inbound bytes: stream_id={stream_id} readable={}",
-            reader.readable_bytes()
-        );
-        let mut accepted = 0usize;
-        for chunk in reader.read() {
-            if chunk.is_empty() {
-                continue;
-            }
-            let len = chunk.len();
-            match inbound.try_write(chunk) {
-                Ok(()) => accepted += len,
-                Err(_) => {
-                    // finishing an Rx immediately removes it from self.inbound
-                    // reaching this write means the Rx is unfinished, so an error means the slot is full
-                    log::debug!("inbound backpressure: stream_id={stream_id} accepted={accepted}");
-                    break;
-                }
-            }
-        }
-
-        if accepted > 0 {
-            log::trace!("committed inbound bytes: stream_id={stream_id} accepted={accepted}");
-            reader.commit_read(accepted).unwrap();
-        }
-        if finished && reader.readable_bytes() == 0 {
-            inbound.finish();
-            self.inbound = None;
-        }
-    }
-
-    pub fn poll_outbound(&mut self, mut stream: StreamIo<'_>) {
-        let stream_id = stream.stream_id();
-        let Some(OutboundIo { tx, pending }) = &mut self.outbound else {
-            return;
-        };
-
-        let mut writer = match stream.writer() {
-            WriterState::Open(writer) => writer,
-            WriterState::Finished => return,
-            WriterState::Reset(code) => {
-                self.outbound_fail(QlStreamError::StreamReset {
-                    code,
-                    origin: crate::ResetOrigin::Peer,
-                });
-                return;
-            }
-        };
-        loop {
-            let capacity = writer.capacity();
-            log::trace!("stream write capacity: stream_id={stream_id} capacity={capacity}");
-            if capacity == 0 {
-                break;
-            }
-
-            let Ok(mut bytes) = tx.try_read(pending, capacity) else {
-                break;
-            };
-            if bytes.is_empty() {
-                break;
-            }
-
-            log::trace!(
-                "writing stream bytes: stream_id={stream_id} len={}",
-                bytes.len()
-            );
-            let _ = writer.write(&mut bytes);
-            debug_assert!(
-                bytes.is_empty(),
-                "stream writer left {} bytes unwritten: stream_id={stream_id}",
-                bytes.len()
-            );
-        }
-
-        if pending.is_empty() && tx.is_finished() {
-            log::info!("observed outbound writer finished: stream_id={stream_id}");
-            writer.finish();
-        }
+        self.reader_terminal = Some(reader_terminal);
+        self.writer_terminal = Some(writer_terminal);
     }
 }
 
 impl StreamMeta for DriverStreamIo {
-    fn on_readable(&mut self, stream: StreamIo<'_>) {
-        self.poll_inbound(stream);
+    fn on_readable(&mut self, _stream: StreamIo<'_>) {
+        if let Some(waker) = self.reader_waker.take() {
+            waker.wake();
+        }
     }
 
-    fn on_writable(&mut self, stream: StreamIo<'_>) {
-        self.poll_outbound(stream);
+    fn on_writable(&mut self, _stream: StreamIo<'_>) {
+        if let Some(waker) = self.writer_waker.take() {
+            waker.wake();
+        }
     }
 
-    fn on_inbound_finished(&mut self, stream: StreamIo<'_>) {
-        self.poll_inbound(stream);
+    fn on_inbound_finished(&mut self, mut stream: StreamIo<'_>) {
+        if let ReaderState::Finished = stream.reader() {
+            if let Some(terminal) = &self.reader_terminal {
+                terminal.set_finished();
+            }
+        }
+        if let Some(waker) = self.reader_waker.take() {
+            waker.wake();
+        }
     }
 
-    fn on_outbound_finished(&mut self, _stream_id: ql_common::StreamId) {
-        if let Some(outbound) = self.outbound.take() {
-            outbound.tx.finish();
+    fn on_outbound_finished(&mut self, _stream_id: StreamId) {
+        if let Some(terminal) = &self.writer_terminal {
+            terminal.set_finished();
+        }
+        if let Some(waker) = self.writer_waker.take() {
+            waker.wake();
         }
     }
 
     fn on_reset(&mut self, reset: StreamResetEvent) {
         log::info!("stream reset: {reset:?}");
-        if reset.origin == crate::ResetOrigin::Local {
-            if reset.target.reader() {
-                self.inbound = None;
-            }
-            if reset.target.writer() {
-                self.outbound = None;
-            }
-            return;
-        }
-        let error = QlStreamError::StreamReset {
-            code: reset.code,
-            origin: reset.origin,
-        };
         if reset.target.reader() {
-            self.inbound_fail(error.clone());
+            if let Some(terminal) = &self.reader_terminal {
+                terminal.set_reset(reset.code, reset.origin);
+            }
+            if let Some(waker) = self.reader_waker.take() {
+                waker.wake();
+            }
         }
         if reset.target.writer() {
-            self.outbound_fail(error);
+            if let Some(terminal) = &self.writer_terminal {
+                terminal.set_reset(reset.code, reset.origin);
+            }
+            if let Some(waker) = self.writer_waker.take() {
+                waker.wake();
+            }
         }
     }
 }
 
 impl Drop for DriverStreamIo {
     fn drop(&mut self) {
-        self.inbound_fail(QlStreamError::NoSession);
-        self.outbound_fail(QlStreamError::NoSession);
+        if let Some(terminal) = &self.reader_terminal {
+            terminal.set_no_session();
+        }
+        if let Some(terminal) = &self.writer_terminal {
+            terminal.set_no_session();
+        }
+        if let Some(waker) = self.reader_waker.take() {
+            waker.wake();
+        }
+        if let Some(waker) = self.writer_waker.take() {
+            waker.wake();
+        }
     }
 }

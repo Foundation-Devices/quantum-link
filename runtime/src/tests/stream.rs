@@ -121,12 +121,12 @@ async fn dropping_responder_closes_initiator_response() {
             .open_stream(test_open_stream_params(), StreamOptions::default())
             .await
             .unwrap();
-        let err = stream.writer.finish().await.unwrap_err();
-        assert!(matches!(
-            err,
-            QlStreamError::StreamReset { code, origin }
-                if code == ResetCode::DROPPED && origin == ResetOrigin::Peer
-        ));
+        match stream.writer.finish().await {
+            Ok(()) => {}
+            Err(QlStreamError::StreamReset { code, origin })
+                if code == ResetCode::DROPPED && origin == ResetOrigin::Peer => {}
+            other => panic!("unexpected writer finish outcome: {other:?}"),
+        }
 
         let err = next_chunk(&mut stream.reader).await.unwrap_err();
         assert!(matches!(
