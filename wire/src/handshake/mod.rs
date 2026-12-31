@@ -5,7 +5,7 @@ use ql_common::QID;
 
 use crate::{
     Error, HandshakeKind, KemCiphertext, KemPublicKey, KemSuite, Nonce, PeerBundle, QlCrypto,
-    RouteHeader, SessionKey, ENCRYPTED_MESSAGE_AUTH_SIZE,
+    RouteHeader, SessionKey, AEAD_TAG_SIZE,
 };
 
 mod id;
@@ -92,11 +92,11 @@ impl CipherState {
     ) -> Result<Vec<u8>, Error> {
         let key = self.key.as_ref().ok_or(Error::InvalidState)?;
         let nonce = Nonce::from_counter(self.nonce);
-        let mut ciphertext = Vec::with_capacity(plaintext.len() + ENCRYPTED_MESSAGE_AUTH_SIZE);
+        let mut ciphertext = Vec::with_capacity(plaintext.len() + AEAD_TAG_SIZE);
         ciphertext.extend_from_slice(plaintext);
-        let auth = crypto.aes256_gcm_encrypt(key, &nonce, aad, &mut ciphertext);
+        let tag = crypto.aes256_gcm_encrypt(key, &nonce, aad, &mut ciphertext);
         self.nonce = self.nonce.wrapping_add(1);
-        ciphertext.extend_from_slice(&auth);
+        ciphertext.extend_from_slice(&tag);
         Ok(ciphertext)
     }
 
@@ -106,17 +106,17 @@ impl CipherState {
         aad: &[u8],
         ciphertext: &[u8],
     ) -> Result<Vec<u8>, Error> {
-        if ciphertext.len() < ENCRYPTED_MESSAGE_AUTH_SIZE {
+        if ciphertext.len() < AEAD_TAG_SIZE {
             return Err(Error::InvalidPayload);
         }
-        let split = ciphertext.len() - ENCRYPTED_MESSAGE_AUTH_SIZE;
-        let (ciphertext, auth) = ciphertext.split_at(split);
+        let split = ciphertext.len() - AEAD_TAG_SIZE;
+        let (ciphertext, tag_bytes) = ciphertext.split_at(split);
         let mut plaintext = ciphertext.to_vec();
         let key = self.key.as_ref().ok_or(Error::InvalidState)?;
         let nonce = Nonce::from_counter(self.nonce);
-        let mut auth_tag = [0u8; ENCRYPTED_MESSAGE_AUTH_SIZE];
-        auth_tag.copy_from_slice(auth);
-        if !crypto.aes256_gcm_decrypt(key, &nonce, aad, &mut plaintext, &auth_tag) {
+        let mut tag = [0u8; AEAD_TAG_SIZE];
+        tag.copy_from_slice(tag_bytes);
+        if !crypto.aes256_gcm_decrypt(key, &nonce, aad, &mut plaintext, &tag) {
             return Err(Error::DecryptFailed);
         }
         self.nonce = self.nonce.wrapping_add(1);

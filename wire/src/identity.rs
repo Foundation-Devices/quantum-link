@@ -1,7 +1,7 @@
 use ql_common::QID;
 
 use crate::{
-    derive_qid, Error, KemKeyPair, KemPrivateKey, KemPublicKey, KemSuite, QlCrypto, QlHash,
+    derive_qid, Error, KemKeyPair, KemPrivateKey, KemPublicKey, KemSuite, QlCrypto, QlHash, QlKem,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, ql_codec::Codec)]
@@ -48,6 +48,15 @@ impl QlIdentity {
             capabilities: 0,
             name: name.into(),
         }
+    }
+
+    pub fn from_private_key(
+        crypto: &(impl QlHash + QlKem),
+        private_key: KemPrivateKey,
+        name: impl Into<String>,
+    ) -> Result<Self, Error> {
+        let public_key = crypto.kem_public_key(&private_key)?;
+        Ok(Self::new(crypto, private_key, public_key, name))
     }
 
     pub fn bundle(&self) -> PeerBundle {

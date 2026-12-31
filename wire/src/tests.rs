@@ -1,4 +1,4 @@
-use ql_codec::{Decode, Encode, Raw, Varint};
+use ql_codec::{Decode, Encode, Raw, Rest, Varint};
 use ql_common::{ResetCode, StreamId, QID};
 
 use super::*;
@@ -710,13 +710,13 @@ fn encrypted_session_record_round_trip_authenticates_header() {
     );
     let decoded = decode_session_record(bytes.as_slice());
     assert_eq!(decoded.header, header);
-    let encrypted = decoded.payload;
 
     let decrypted = encrypted::decrypt_record(
         &crypto,
         &record_header,
-        &header,
-        encrypted.clone(),
+        header.seq,
+        &decoded.tag,
+        decoded.ciphertext.0.clone(),
         &session_key,
     )
     .unwrap();
@@ -727,40 +727,39 @@ fn encrypted_session_record_round_trip_authenticates_header() {
         encrypted::decrypt_record(
             &crypto,
             &wrong_record_header,
-            &header,
-            encrypted.clone(),
+            header.seq,
+            &decoded.tag,
+            decoded.ciphertext.0.clone(),
             &session_key,
         ),
         Err(Error::DecryptFailed)
     );
 
-    let wrong_seq_header = SessionHeader {
-        seq: RecordSeq(header.seq.0 + 1),
-    };
     assert_eq!(
         encrypted::decrypt_record(
             &crypto,
             &record_header,
-            &wrong_seq_header,
-            encrypted,
+            RecordSeq(header.seq.0 + 1),
+            &decoded.tag,
+            decoded.ciphertext.0,
             &session_key,
         ),
         Err(Error::DecryptFailed)
     );
 
-    let payload_start =
-        record_header.encoded_len() + header.encoded_len() + ENCRYPTED_MESSAGE_AUTH_SIZE;
+    let payload_start = record_header.encoded_len() + header.encoded_len() + AEAD_TAG_SIZE;
     let ciphertext_ptr = bytes[payload_start..].as_ptr();
     let mut reader = ql_codec::Reader::new(bytes.as_mut_slice());
     let decoded_header = reader.decode::<RecordHeader>().unwrap();
     let decoded = reader.decode_ref::<QlSessionRecord<Vec<u8>>>().unwrap();
     assert!(reader.is_empty());
-    assert_eq!(decoded.payload.ciphertext.as_ptr(), ciphertext_ptr);
+    assert_eq!(decoded.ciphertext.as_ptr(), ciphertext_ptr);
     let plaintext = encrypted::decrypt_record(
         &crypto,
         &decoded_header,
-        &decoded.header,
-        decoded.payload,
+        decoded.header.seq,
+        &decoded.tag,
+        decoded.ciphertext.0,
         &session_key,
     )
     .unwrap();
@@ -964,7 +963,7 @@ fn kem_ciphertext() -> KemCiphertext {
 }
 
 fn encrypted_kem_ciphertext() -> EncryptedKemCiphertext {
-    let len = KemSuite::DEFAULT.ciphertext_len() + ENCRYPTED_MESSAGE_AUTH_SIZE;
+    let len = KemSuite::DEFAULT.ciphertext_len() + AEAD_TAG_SIZE;
     EncryptedKemCiphertext(vec![3u8; len].into_boxed_slice())
 }
 
@@ -1038,16 +1037,12 @@ fn encoded_len_matches_encoding() {
             code: SessionCloseCode::PROTOCOL,
         },
     );
-    let payload = EncryptedMessage {
-        auth: [6u8; ENCRYPTED_MESSAGE_AUTH_SIZE],
-        ciphertext: vec![21u8; 37],
-    };
-    assert_encoded_len("EncryptedMessage", &payload);
     assert_encoded_len(
         "QlSessionRecord",
         &QlSessionRecord {
             header: SessionHeader { seq: RecordSeq(7) },
-            payload,
+            tag: [6u8; AEAD_TAG_SIZE],
+            ciphertext: Rest(vec![21u8; 37]),
         },
     );
     assert_encoded_len("SessionFrame::Ping", &SessionFrame::<Vec<u8>>::Ping);
@@ -1195,4 +1190,48 @@ fn hybrid_kem_rejects_invalid_keys_and_off_curve_points() {
         crypto.kem_decapsulate(&kp.private, &kp.public, &off_curve_ct),
         Err(Error::DecryptFailed)
     );
+}
+
+#[test]
+fn identity_from_private_key_recovers_public_key_and_qid() {
+    let crypto = SoftwareCrypto;
+    let a = generate_identity(&crypto, "alice");
+    assert_eq!(
+        a.private_key.as_bytes().len(),
+        P521_SCALAR_SIZE + ML_KEM_1024_SEED_SIZE
+    );
+
+    let b = QlIdentity::from_private_key(&crypto, a.private_key.clone(), "alice").unwrap();
+    assert_eq!(a.public_key, b.public_key);
+    assert_eq!(a.qid, b.qid);
+
+    let invalid = KemPrivateKey::new(
+        KemSuite::DEFAULT,
+        vec![0; KemSuite::DEFAULT.private_key_len()].into_boxed_slice(),
+    )
+    .unwrap();
+    assert_eq!(
+        QlIdentity::from_private_key(&crypto, invalid, "bad").unwrap_err(),
+        Error::InvalidPayload
+    );
+
+    let (ct, ss_enc) = crypto.kem_encapsulate(&b.public_key).unwrap();
+    let ss_dec = crypto
+        .kem_decapsulate(&b.private_key, &b.public_key, &ct)
+        .unwrap();
+    assert_eq!(ss_enc, ss_dec);
+
+    // pin a fixed private key to its derived QID so key expansion cannot drift silently
+    let fixed_key = KemPrivateKey::new(
+        KemSuite::DEFAULT,
+        P521MlKem1024PrivateKey {
+            p521: core::array::from_fn(|i| i as u8),
+            mlkem: core::array::from_fn(|i| 0x40 + i as u8),
+        }
+        .encode_vec()
+        .into_boxed_slice(),
+    )
+    .unwrap();
+    let fixed = QlIdentity::from_private_key(&crypto, fixed_key, "kat").unwrap();
+    assert_eq!(fixed.qid.to_string(), "628be058621b5cd38235ebe6b48f5333");
 }

@@ -377,3 +377,39 @@ fn misaligned_integer_lists_are_only_copied() {
     ));
     assert_eq!(Samples::decode_bytes(encoding).unwrap(), samples);
 }
+
+#[derive(Debug, PartialEq, Eq, Codec)]
+#[codec(frozen)]
+struct RestFrame<B> {
+    kind: u8,
+    tag: [u8; 4],
+    payload: ql_codec::Rest<B>,
+}
+
+#[test]
+fn rest_field_encodes_without_length_prefix_and_mutates_in_place() {
+    let frame = RestFrame {
+        kind: 2,
+        tag: [1, 2, 3, 4],
+        payload: ql_codec::Rest(&b"hello"[..]),
+    };
+    let mut bytes = frame.encode_vec();
+    assert_eq!(bytes, b"\x02\x01\x02\x03\x04hello");
+
+    let mut view = RestFrame::<Vec<u8>>::decode_bytes_ref(bytes.as_mut_slice()).unwrap();
+    assert_eq!(view.kind, 2);
+    assert_eq!(&*view.tag, &[1, 2, 3, 4]);
+    assert_eq!(view.payload.as_ref(), b"hello");
+    view.tag[0] = 9;
+    view.payload.make_ascii_uppercase();
+
+    let decoded = RestFrame::<Vec<u8>>::decode_bytes(bytes.as_slice()).unwrap();
+    assert_eq!(
+        decoded,
+        RestFrame {
+            kind: 2,
+            tag: [9, 2, 3, 4],
+            payload: ql_codec::Rest(b"HELLO".to_vec()),
+        }
+    );
+}

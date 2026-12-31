@@ -1,10 +1,9 @@
-use ql_codec::{BufView, ByteSlice, Decode, Encode, Output, Reader, Writer};
+use ql_codec::{Decode, Encode, Output, Reader, Rest, Writer};
 use ql_common::QID;
 
 use crate::{
-    encrypted_message::EncryptedMessage,
     handshake::{Ik1, Ik2, Xx1, Xx2, Xx3, Xx4},
-    Error, RouteHeader, SessionHeader, QL_WIRE_VERSION,
+    AeadTag, Error, RouteHeader, SessionHeader, QL_WIRE_VERSION,
 };
 
 pub fn encode_record<T: Encode + ?Sized>(
@@ -72,46 +71,10 @@ pub enum QlHandshakeRecord {
     Xx4(Xx4) = 8,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, ql_codec::Codec)]
+#[codec(frozen)]
 pub struct QlSessionRecord<B> {
     pub header: SessionHeader,
-    pub payload: EncryptedMessage<B>,
-}
-
-impl<B: AsRef<[u8]>> QlSessionRecord<B> {
-    pub fn into_owned(self) -> QlSessionRecord<Vec<u8>> {
-        QlSessionRecord {
-            header: self.header,
-            payload: self.payload.into_owned(),
-        }
-    }
-}
-
-impl<B: BufView> Encode for QlSessionRecord<B> {
-    fn encoded_len(&self) -> usize {
-        self.header.encoded_len() + self.payload.encoded_len()
-    }
-
-    fn encode(&self, out: &mut Writer<impl Output>) {
-        self.header.encode(out);
-        self.payload.encode(out);
-    }
-}
-
-impl<B: ByteSlice> Decode<B> for QlSessionRecord<Vec<u8>> {
-    type Ref = QlSessionRecord<B>;
-
-    fn decode_ref(reader: &mut Reader<B>) -> Result<Self::Ref, ql_codec::Error> {
-        Ok(QlSessionRecord {
-            header: reader.decode()?,
-            payload: reader.decode_ref::<EncryptedMessage<Vec<u8>>>()?,
-        })
-    }
-
-    fn from_ref(value: Self::Ref) -> Self {
-        Self {
-            header: value.header,
-            payload: <EncryptedMessage<Vec<u8>> as Decode<B>>::from_ref(value.payload),
-        }
-    }
+    pub tag: AeadTag,
+    pub ciphertext: Rest<B>,
 }
