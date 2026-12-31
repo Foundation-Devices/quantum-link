@@ -13,7 +13,7 @@ use crate::{
     KemPrivateKey, KemPublicKey, KemSuite, Nonce, P521MlKem1024Ciphertext,
     P521MlKem1024CiphertextRef, P521MlKem1024PrivateKey, P521MlKem1024PrivateKeyRef,
     P521MlKem1024PublicKey, P521MlKem1024PublicKeyRef, QlAead, QlHash, QlKem, QlRandom, SessionKey,
-    ENCRYPTED_MESSAGE_AUTH_SIZE,
+    ENCRYPTED_MESSAGE_AUTH_SIZE, ML_KEM_1024_SEED_SIZE,
 };
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -78,11 +78,14 @@ impl QlKem for SoftwareCrypto {
             KemSuite::P521MlKem1024 => {
                 let p521_sk = P521SecretKey::generate();
                 let p521_pk = p521_sk.public_key().to_sec1_point(false);
-                let mlkem_kp = mlkem1024::generate_key_pair(random_array(self));
+                let mut mlkem_seed: [u8; ML_KEM_1024_SEED_SIZE] = random_array(self);
+                let (mut mlkem_sk, mlkem_pk) =
+                    mlkem1024::generate_key_pair(mlkem_seed).into_parts();
+                zeroize_bytes(&mut mlkem_sk[0..]);
 
                 let public = P521MlKem1024PublicKeyRef {
                     p521: Ref::new(p521_pk.as_bytes()).unwrap(),
-                    mlkem: Ref::new(mlkem_kp.pk().as_slice()).unwrap(),
+                    mlkem: Ref::new(mlkem_pk.as_slice().as_slice()).unwrap(),
                 }
                 .encode_vec()
                 .into_boxed_slice();
@@ -90,16 +93,41 @@ impl QlKem for SoftwareCrypto {
                 let mut p521_sk_bytes = p521_sk.to_bytes();
                 let private = P521MlKem1024PrivateKeyRef {
                     p521: Ref::new(p521_sk_bytes.as_slice()).unwrap(),
-                    mlkem: Ref::new(mlkem_kp.sk().as_slice()).unwrap(),
+                    mlkem: Ref::new(&mlkem_seed[..]).unwrap(),
                 }
                 .encode_vec()
                 .into_boxed_slice();
                 zeroize_bytes(&mut p521_sk_bytes[..]);
+                zeroize_bytes(&mut mlkem_seed);
 
                 KemKeyPair {
                     private: KemPrivateKey::new(suite, private).unwrap(),
                     public: KemPublicKey::new(suite, public).unwrap(),
                 }
+            }
+        }
+    }
+
+    fn kem_public_key(&self, private_key: &KemPrivateKey) -> Result<KemPublicKey, Error> {
+        let suite = private_key.suite();
+        match suite {
+            KemSuite::P521MlKem1024 => {
+                let sk = P521MlKem1024PrivateKey::decode_bytes_ref(private_key.as_bytes())
+                    .map_err(|_| Error::InvalidPayload)?;
+                let p521_sk =
+                    P521SecretKey::from_slice(&*sk.p521).map_err(|_| Error::InvalidPayload)?;
+                let p521_pk = p521_sk.public_key().to_sec1_point(false);
+                let (mut mlkem_sk, mlkem_pk) = mlkem1024::generate_key_pair(*sk.mlkem).into_parts();
+                zeroize_bytes(&mut mlkem_sk[0..]);
+
+                let public = P521MlKem1024PublicKeyRef {
+                    p521: Ref::new(p521_pk.as_bytes()).unwrap(),
+                    mlkem: Ref::new(mlkem_pk.as_slice().as_slice()).unwrap(),
+                }
+                .encode_vec()
+                .into_boxed_slice();
+
+                KemPublicKey::new(suite, public)
             }
         }
     }
@@ -175,9 +203,10 @@ impl QlKem for SoftwareCrypto {
                     P521PublicKey::from_sec1_bytes(&*ct.p521).map_err(|_| Error::DecryptFailed)?;
                 let p521_ss = p521_sk.diffie_hellman(&p521_epk);
 
-                let mlkem_sk = mlkem1024::MlKem1024PrivateKey::from(&*sk.mlkem);
+                let (mut mlkem_sk, _) = mlkem1024::generate_key_pair(*sk.mlkem).into_parts();
                 let mlkem_ct = mlkem1024::MlKem1024Ciphertext::from(&*ct.mlkem);
                 let mut mlkem_ss = mlkem1024::decapsulate(&mlkem_sk, &mlkem_ct);
+                zeroize_bytes(&mut mlkem_sk[0..]);
 
                 let shared = combine_p521_mlkem1024_shared_secret(
                     self,

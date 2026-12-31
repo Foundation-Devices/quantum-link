@@ -48,6 +48,8 @@ pub trait QlAead {
 pub trait QlKem {
     fn kem_generate_keypair(&self, suite: KemSuite) -> KemKeyPair;
 
+    fn kem_public_key(&self, private_key: &KemPrivateKey) -> Result<KemPublicKey, Error>;
+
     fn kem_encapsulate(
         &self,
         public_key: &KemPublicKey,

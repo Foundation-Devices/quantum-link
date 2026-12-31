@@ -1196,3 +1196,47 @@ fn hybrid_kem_rejects_invalid_keys_and_off_curve_points() {
         Err(Error::DecryptFailed)
     );
 }
+
+#[test]
+fn identity_from_private_key_recovers_public_key_and_qid() {
+    let crypto = SoftwareCrypto;
+    let a = generate_identity(&crypto, "alice");
+    assert_eq!(
+        a.private_key.as_bytes().len(),
+        P521_SCALAR_SIZE + ML_KEM_1024_SEED_SIZE
+    );
+
+    let b = QlIdentity::from_private_key(&crypto, a.private_key.clone(), "alice").unwrap();
+    assert_eq!(a.public_key, b.public_key);
+    assert_eq!(a.qid, b.qid);
+
+    let invalid = KemPrivateKey::new(
+        KemSuite::DEFAULT,
+        vec![0; KemSuite::DEFAULT.private_key_len()].into_boxed_slice(),
+    )
+    .unwrap();
+    assert_eq!(
+        QlIdentity::from_private_key(&crypto, invalid, "bad").unwrap_err(),
+        Error::InvalidPayload
+    );
+
+    let (ct, ss_enc) = crypto.kem_encapsulate(&b.public_key).unwrap();
+    let ss_dec = crypto
+        .kem_decapsulate(&b.private_key, &b.public_key, &ct)
+        .unwrap();
+    assert_eq!(ss_enc, ss_dec);
+
+    // pin a fixed private key to its derived QID so key expansion cannot drift silently
+    let fixed_key = KemPrivateKey::new(
+        KemSuite::DEFAULT,
+        P521MlKem1024PrivateKey {
+            p521: core::array::from_fn(|i| i as u8),
+            mlkem: core::array::from_fn(|i| 0x40 + i as u8),
+        }
+        .encode_vec()
+        .into_boxed_slice(),
+    )
+    .unwrap();
+    let fixed = QlIdentity::from_private_key(&crypto, fixed_key, "kat").unwrap();
+    assert_eq!(fixed.qid.to_string(), "628be058621b5cd38235ebe6b48f5333");
+}
