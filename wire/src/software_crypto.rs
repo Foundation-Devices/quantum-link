@@ -9,11 +9,11 @@ use ql_codec::{Decode, Encode, Ref};
 use sha2::{Digest, Sha256};
 
 use crate::{
-    combine_p521_mlkem1024_shared_secret, pq::zeroize_bytes, Error, KemCiphertext, KemKeyPair,
-    KemPrivateKey, KemPublicKey, KemSuite, Nonce, P521MlKem1024Ciphertext,
+    combine_p521_mlkem1024_shared_secret, pq::zeroize_bytes, AeadTag, Error, KemCiphertext,
+    KemKeyPair, KemPrivateKey, KemPublicKey, KemSuite, Nonce, P521MlKem1024Ciphertext,
     P521MlKem1024CiphertextRef, P521MlKem1024PrivateKey, P521MlKem1024PrivateKeyRef,
     P521MlKem1024PublicKey, P521MlKem1024PublicKeyRef, QlAead, QlHash, QlKem, QlRandom, SessionKey,
-    ENCRYPTED_MESSAGE_AUTH_SIZE, ML_KEM_1024_SEED_SIZE,
+    AEAD_TAG_SIZE, ML_KEM_1024_SEED_SIZE,
 };
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -42,19 +42,19 @@ impl QlAead for SoftwareCrypto {
         nonce: &Nonce,
         aad: &[u8],
         buffer: &mut [u8],
-    ) -> [u8; ENCRYPTED_MESSAGE_AUTH_SIZE] {
+    ) -> AeadTag {
         let key: AesGcm256Key = (*key.as_bytes()).into();
         let plaintext = buffer.to_vec();
-        let mut auth = [0u8; ENCRYPTED_MESSAGE_AUTH_SIZE];
+        let mut tag = [0u8; AEAD_TAG_SIZE];
         key.encrypt(
             buffer,
-            (&mut auth).into(),
+            (&mut tag).into(),
             (&nonce.0).into(),
             aad,
             &plaintext,
         )
         .unwrap();
-        auth
+        tag
     }
 
     fn aes256_gcm_decrypt(
@@ -63,11 +63,11 @@ impl QlAead for SoftwareCrypto {
         nonce: &Nonce,
         aad: &[u8],
         buffer: &mut [u8],
-        auth_tag: &[u8; ENCRYPTED_MESSAGE_AUTH_SIZE],
+        tag: &AeadTag,
     ) -> bool {
         let key: AesGcm256Key = (*key.as_bytes()).into();
         let ciphertext = buffer.to_vec();
-        key.decrypt(buffer, (&nonce.0).into(), aad, &ciphertext, auth_tag.into())
+        key.decrypt(buffer, (&nonce.0).into(), aad, &ciphertext, tag.into())
             .is_ok()
     }
 }

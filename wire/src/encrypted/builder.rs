@@ -14,13 +14,11 @@ pub struct SessionRecordBuilder {
 }
 
 impl SessionRecordBuilder {
-    pub const MIN_CAPACITY: usize = RecordHeader::WIRE_SIZE
-        + Varint::<u64>::MAX_ENCODED_LEN
-        + crate::ENCRYPTED_MESSAGE_AUTH_SIZE;
+    pub const MIN_CAPACITY: usize =
+        RecordHeader::WIRE_SIZE + Varint::<u64>::MAX_ENCODED_LEN + crate::AEAD_TAG_SIZE;
 
     pub fn new(seq: RecordSeq, max_capacity: usize) -> Self {
-        let prefix_len =
-            RecordHeader::WIRE_SIZE + seq.encoded_len() + crate::ENCRYPTED_MESSAGE_AUTH_SIZE;
+        let prefix_len = RecordHeader::WIRE_SIZE + seq.encoded_len() + crate::AEAD_TAG_SIZE;
         assert!(max_capacity >= prefix_len);
         Self {
             seq,
@@ -110,7 +108,7 @@ impl SessionRecordBuilder {
         let header = SessionHeader { seq: self.seq };
         let aad = header.aad(route);
         let nonce = Nonce::from_counter(self.seq.0);
-        let auth = crypto.aes256_gcm_encrypt(
+        let tag = crypto.aes256_gcm_encrypt(
             session_key,
             &nonce,
             &aad,
@@ -120,7 +118,7 @@ impl SessionRecordBuilder {
         let mut prefix = Writer::new(&mut self.bytes[..self.prefix_len]);
         record_header.encode(&mut prefix);
         header.encode(&mut prefix);
-        auth.encode(&mut prefix);
+        tag.encode(&mut prefix);
         debug_assert!(prefix.into_inner().is_empty());
         self.bytes
     }

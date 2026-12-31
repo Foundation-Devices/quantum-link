@@ -1,7 +1,7 @@
-use crate::{
-    Error, KemCiphertext, KemKeyPair, KemPrivateKey, KemPublicKey, KemSuite, SessionKey,
-    ENCRYPTED_MESSAGE_AUTH_SIZE,
-};
+use crate::{Error, KemCiphertext, KemKeyPair, KemPrivateKey, KemPublicKey, KemSuite, SessionKey};
+
+pub const AEAD_TAG_SIZE: usize = 16;
+pub type AeadTag = [u8; AEAD_TAG_SIZE];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, ql_codec::Codec)]
 #[codec(frozen)]
@@ -33,7 +33,7 @@ pub trait QlAead {
         nonce: &Nonce,
         aad: &[u8],
         buffer: &mut [u8],
-    ) -> [u8; ENCRYPTED_MESSAGE_AUTH_SIZE];
+    ) -> AeadTag;
 
     fn aes256_gcm_decrypt(
         &self,
@@ -41,7 +41,7 @@ pub trait QlAead {
         nonce: &Nonce,
         aad: &[u8],
         buffer: &mut [u8],
-        auth_tag: &[u8; ENCRYPTED_MESSAGE_AUTH_SIZE],
+        tag: &AeadTag,
     ) -> bool;
 }
 

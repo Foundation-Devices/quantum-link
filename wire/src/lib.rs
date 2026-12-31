@@ -8,7 +8,6 @@
 
 mod crypto;
 mod encrypted;
-mod encrypted_message;
 mod error;
 mod handshake;
 mod header;
@@ -21,7 +20,6 @@ mod software_crypto;
 
 pub use crypto::*;
 pub use encrypted::*;
-pub use encrypted_message::*;
 pub use error::*;
 pub use handshake::*;
 pub use header::*;
@@ -33,7 +31,6 @@ pub use record::*;
 pub use software_crypto::*;
 
 pub const QL_WIRE_VERSION: u8 = 2;
-pub const ENCRYPTED_MESSAGE_AUTH_SIZE: usize = 16;
 
 #[cfg(test)]
 mod tests;

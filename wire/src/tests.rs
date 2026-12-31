@@ -1,4 +1,4 @@
-use ql_codec::{Decode, Encode, Raw, Varint};
+use ql_codec::{Decode, Encode, Raw, Rest, Varint};
 use ql_common::{ResetCode, StreamId, QID};
 
 use super::*;
@@ -710,13 +710,13 @@ fn encrypted_session_record_round_trip_authenticates_header() {
     );
     let decoded = decode_session_record(bytes.as_slice());
     assert_eq!(decoded.header, header);
-    let encrypted = decoded.payload;
 
     let decrypted = encrypted::decrypt_record(
         &crypto,
         &record_header,
-        &header,
-        encrypted.clone(),
+        header.seq,
+        &decoded.tag,
+        decoded.ciphertext.0.clone(),
         &session_key,
     )
     .unwrap();
@@ -727,40 +727,39 @@ fn encrypted_session_record_round_trip_authenticates_header() {
         encrypted::decrypt_record(
             &crypto,
             &wrong_record_header,
-            &header,
-            encrypted.clone(),
+            header.seq,
+            &decoded.tag,
+            decoded.ciphertext.0.clone(),
             &session_key,
         ),
         Err(Error::DecryptFailed)
     );
 
-    let wrong_seq_header = SessionHeader {
-        seq: RecordSeq(header.seq.0 + 1),
-    };
     assert_eq!(
         encrypted::decrypt_record(
             &crypto,
             &record_header,
-            &wrong_seq_header,
-            encrypted,
+            RecordSeq(header.seq.0 + 1),
+            &decoded.tag,
+            decoded.ciphertext.0,
             &session_key,
         ),
         Err(Error::DecryptFailed)
     );
 
-    let payload_start =
-        record_header.encoded_len() + header.encoded_len() + ENCRYPTED_MESSAGE_AUTH_SIZE;
+    let payload_start = record_header.encoded_len() + header.encoded_len() + AEAD_TAG_SIZE;
     let ciphertext_ptr = bytes[payload_start..].as_ptr();
     let mut reader = ql_codec::Reader::new(bytes.as_mut_slice());
     let decoded_header = reader.decode::<RecordHeader>().unwrap();
     let decoded = reader.decode_ref::<QlSessionRecord<Vec<u8>>>().unwrap();
     assert!(reader.is_empty());
-    assert_eq!(decoded.payload.ciphertext.as_ptr(), ciphertext_ptr);
+    assert_eq!(decoded.ciphertext.as_ptr(), ciphertext_ptr);
     let plaintext = encrypted::decrypt_record(
         &crypto,
         &decoded_header,
-        &decoded.header,
-        decoded.payload,
+        decoded.header.seq,
+        &decoded.tag,
+        decoded.ciphertext.0,
         &session_key,
     )
     .unwrap();
@@ -964,7 +963,7 @@ fn kem_ciphertext() -> KemCiphertext {
 }
 
 fn encrypted_kem_ciphertext() -> EncryptedKemCiphertext {
-    let len = KemSuite::DEFAULT.ciphertext_len() + ENCRYPTED_MESSAGE_AUTH_SIZE;
+    let len = KemSuite::DEFAULT.ciphertext_len() + AEAD_TAG_SIZE;
     EncryptedKemCiphertext(vec![3u8; len].into_boxed_slice())
 }
 
@@ -1038,16 +1037,12 @@ fn encoded_len_matches_encoding() {
             code: SessionCloseCode::PROTOCOL,
         },
     );
-    let payload = EncryptedMessage {
-        auth: [6u8; ENCRYPTED_MESSAGE_AUTH_SIZE],
-        ciphertext: vec![21u8; 37],
-    };
-    assert_encoded_len("EncryptedMessage", &payload);
     assert_encoded_len(
         "QlSessionRecord",
         &QlSessionRecord {
             header: SessionHeader { seq: RecordSeq(7) },
-            payload,
+            tag: [6u8; AEAD_TAG_SIZE],
+            ciphertext: Rest(vec![21u8; 37]),
         },
     );
     assert_encoded_len("SessionFrame::Ping", &SessionFrame::<Vec<u8>>::Ping);

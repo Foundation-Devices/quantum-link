@@ -2,9 +2,7 @@ use bytes::Bytes;
 use ql_codec::Reader;
 use ql_common::StreamId;
 
-use crate::{
-    encrypted_message::EncryptedMessage, Error, Nonce, QlCrypto, SessionHeader, SessionKey,
-};
+use crate::{AeadTag, Error, Nonce, QlCrypto, RecordSeq, SessionHeader, SessionKey};
 
 mod ack;
 mod builder;
@@ -84,20 +82,14 @@ impl Iterator for SessionFrameIter {
 pub fn decrypt_record<B: AsMut<[u8]>>(
     crypto: &impl QlCrypto,
     record_header: &crate::RecordHeader,
-    header: &SessionHeader,
-    encrypted: EncryptedMessage<B>,
+    seq: RecordSeq,
+    tag: &AeadTag,
+    mut ciphertext: B,
     session_key: &SessionKey,
 ) -> Result<B, Error> {
-    let aad = header.aad(record_header.route);
-    let nonce = Nonce::from_counter(header.seq.0);
-    let mut ciphertext = encrypted.ciphertext;
-    if !crypto.aes256_gcm_decrypt(
-        session_key,
-        &nonce,
-        &aad,
-        ciphertext.as_mut(),
-        &encrypted.auth,
-    ) {
+    let aad = SessionHeader { seq }.aad(record_header.route);
+    let nonce = Nonce::from_counter(seq.0);
+    if !crypto.aes256_gcm_decrypt(session_key, &nonce, &aad, ciphertext.as_mut(), tag) {
         return Err(Error::DecryptFailed);
     }
     Ok(ciphertext)

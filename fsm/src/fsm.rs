@@ -132,8 +132,9 @@ pub fn receive<M: StreamMeta>(
                     let plaintext = wire::decrypt_record(
                         crypto,
                         &header,
-                        &record.header,
-                        record.payload,
+                        record.header.seq,
+                        &record.tag,
+                        record.ciphertext.0,
                         &conn.transport.rx_key,
                     )
                     .map_err(|error| ReceiveError::wire(ReceiveStage::SessionPayload, error))?;

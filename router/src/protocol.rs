@@ -6,7 +6,7 @@ use ql_codec::{Decode, Encode, Reader, Writer};
 use ql_common::QID;
 use ql_wire::{
     Ik1, Ik2, Nonce, QlAead, QlHandshakeRecord, QlHash, QlRandom, RecordHeader, SessionKey,
-    ENCRYPTED_MESSAGE_AUTH_SIZE,
+    AEAD_TAG_SIZE,
 };
 #[cfg(feature = "tokio")]
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -17,7 +17,7 @@ use crate::MAX_RECORD_SIZE;
 
 const FRAME_HEADER_SIZE: usize = 4;
 const PACKET_HEADER_SIZE: usize = FRAME_HEADER_SIZE + 1;
-const PACKET_OVERHEAD: usize = 1 + ENCRYPTED_MESSAGE_AUTH_SIZE;
+const PACKET_OVERHEAD: usize = 1 + AEAD_TAG_SIZE;
 const MAX_FRAME_SIZE: usize = MAX_RECORD_SIZE + PACKET_OVERHEAD;
 const COOKIE_STATE_SIZE: usize = QID::SIZE + SessionKey::SIZE + size_of::<u64>() * 2;
 const COOKIE_DOMAIN: &[u8] = b"ql-router-cookie-v1";
@@ -102,7 +102,7 @@ pub struct AttachChallenge {
 #[derive(Debug, Clone, PartialEq, Eq, ql_codec::Codec)]
 pub struct AttachConfirm {
     pub cookie: AttachCookie,
-    pub tag: [u8; ENCRYPTED_MESSAGE_AUTH_SIZE],
+    pub tag: [u8; AEAD_TAG_SIZE],
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, ql_codec::Codec)]
@@ -110,7 +110,7 @@ pub struct AttachConfirm {
 pub struct AttachCookie {
     pub nonce: Nonce,
     pub ciphertext: [u8; COOKIE_STATE_SIZE],
-    pub tag: [u8; ENCRYPTED_MESSAGE_AUTH_SIZE],
+    pub tag: [u8; AEAD_TAG_SIZE],
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, ql_codec::Codec)]
@@ -287,8 +287,8 @@ pub fn open_packet<'a>(
         return Err(Error::InvalidFrame);
     }
     let kind = PacketKind::decode_bytes(&packet[FRAME_HEADER_SIZE..])?;
-    let tag_at = packet.len() - ENCRYPTED_MESSAGE_AUTH_SIZE;
-    let tag = <[u8; ENCRYPTED_MESSAGE_AUTH_SIZE]>::decode_bytes(&packet[tag_at..])?;
+    let tag_at = packet.len() - AEAD_TAG_SIZE;
+    let tag = <[u8; AEAD_TAG_SIZE]>::decode_bytes(&packet[tag_at..])?;
     if !crypto.aes256_gcm_decrypt(
         key,
         &Nonce::from_counter(nonce),

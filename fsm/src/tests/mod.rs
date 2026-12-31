@@ -340,13 +340,14 @@ fn decrypt_record(
     let plaintext = ql_wire::decrypt_record(
         crypto,
         &header,
-        &record.header,
-        record.payload.into_owned(),
+        record.header.seq,
+        &record.tag,
+        record.ciphertext.to_vec(),
         session_key,
     )
     .unwrap();
     (
-        record.header,
+        record.header.into_owned(),
         ql_wire::decode_session_frames(&plaintext).unwrap(),
     )
 }
