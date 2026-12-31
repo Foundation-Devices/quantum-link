@@ -1,4 +1,4 @@
-use bytes::{Buf, Bytes};
+use bytes::{Buf, Bytes, BytesMut};
 
 /// A byte container that can expose a replayable [`Buf`] view for encoding.
 pub trait BufView {
@@ -83,6 +83,18 @@ impl BufView for Box<[u8]> {
 }
 
 impl BufView for Bytes {
+    type Buf<'a>
+        = &'a [u8]
+    where
+        Self: 'a;
+
+    #[inline]
+    fn buf(&self) -> Self::Buf<'_> {
+        self.as_ref()
+    }
+}
+
+impl BufView for BytesMut {
     type Buf<'a>
         = &'a [u8]
     where
