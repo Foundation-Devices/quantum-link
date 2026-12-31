@@ -93,6 +93,9 @@ where
     let mut value = T::from_u8(first & 0x7f);
     for index in 1..T::MAX_ENCODED_LEN - 1 {
         let byte = reader.take_u8()?;
+        if byte == 0 {
+            return Err(Error::InvalidVarint);
+        }
         value = value.add_payload(byte & 0x7f, index * 7);
         if byte < 0x80 {
             return Ok(value);
@@ -100,7 +103,7 @@ where
     }
 
     let last = reader.take_u8()?;
-    if last > T::LAST_PAYLOAD_MAX {
+    if last == 0 || last > T::LAST_PAYLOAD_MAX {
         return Err(Error::InvalidVarint);
     }
     Ok(value.add_payload(last, (T::MAX_ENCODED_LEN - 1) * 7))
@@ -194,6 +197,11 @@ mod tests {
         assert_eq!(reader.take_all(), &[0x55]);
 
         assert_error::<T>(&[0x80], Error::UnexpectedEof);
+        assert_error::<T>(&[0x80, 0x00], Error::InvalidVarint);
+        assert_error::<T>(&[0x81, 0x00], Error::InvalidVarint);
+        let mut overlong_max = vec![0x80; T::MAX_ENCODED_LEN - 1];
+        overlong_max.push(0x00);
+        assert_error::<T>(&overlong_max, Error::InvalidVarint);
         assert_error::<T>(&vec![0xff; T::MAX_ENCODED_LEN], Error::InvalidVarint);
 
         let bit_width = size_of::<T>() * 8;
